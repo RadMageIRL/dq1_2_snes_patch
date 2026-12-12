@@ -168,12 +168,353 @@ def fix_dq1_princess_love(rom, fl):
 
 
 def fix_dq1_king_victory(rom, fl):
-    # Flag $3B branch of the King's talk: JP goes to the "You have finally slain the
-    # Dragonlord" speech, then the level/save talk. RPGOne pointed it past the speech.
+    # The King's greeting when a saved game is continued (5th entry of the D8 22 switch in his dispatch
+    # at $01:B300; JP $01:84FE -> $8AC1). Flag $3B is already handled at the top of the dispatch, so the
+    # EA 3B here always jumps. JP jumps to his encouragement ("you will surely defeat the Dragonlord",
+    # $8ADC), then the EXP and level talk. RPGOne pointed it past the speech. v0.1 restored JP's target
+    # (this fix) but took RPGOne's English for a victory speech: RPGOne had translated the encouragement
+    # in the past tense ("You have finally slain..."). dq1_king_encouragement (v0.4.1) gives it JP's sense.
     if fl == 'dq':
-        put(rom, 0x01, 0xBD10, 'ea3b00cbbd', 'ea3b002bbd', 'king victory speech')
+        put(rom, 0x01, 0xBD10, 'ea3b00cbbd', 'ea3b002bbd', 'king continue: encouragement')
     else:
-        put(rom, 0x01, 0xBD20, 'ea3b00debd', 'ea3b003bbd', 'king victory speech')
+        put(rom, 0x01, 0xBD20, 'ea3b00debd', 'ea3b003bbd', 'king continue: encouragement')
+
+
+# v0.4.1. The King's Continue greeting, after the encouragement's level branch: JP $8B34 calls the EXP
+# line (F1 9A 87, "you need N experience"), then "come back when your level has risen". RPGOne's line
+# calls the greeting again (F1 to the "Ah <hero>! You have returned" string), so the EXP needed was never
+# shown on Continue. Now it calls RPGOne's own EXP line, the one his normal talk uses ($B864 / $B856).
+KING = {'dq': {'greet': 0xB7D8, 'exp': 0xB816, 'load_lvl': 0xBDCB, 'speech': 0xBD2B, 'dl': 'King Dragon',
+               'lvl': 'd80a02cbbd0ebe'},
+        'dw': {'greet': 0xB7E6, 'exp': 0xB824, 'load_lvl': 0xBDDE, 'speech': 0xBD3B, 'dl': 'the Dragonlord',
+               'lvl': 'd80a02debd21be'}}
+
+
+def w16(a):
+    return bytes([a & 0xFF, a >> 8])
+
+
+def fix_dq1_king_load_exp(rom, fl):
+    k = KING[fl]
+    put(rom, 0x01, k['load_lvl'], b'\xf1' + w16(k['greet']), b'\xf1' + w16(k['exp']), 'king continue: EXP line')
+
+
+def ktext(s):
+    """enc() plus '/' = FE and the punctuation of the King's lines."""
+    p = {'/': 0xFE, ',': 0x51, '.': 0x50, '!': 0x58}
+    return b''.join(bytes([p[c]]) if c in p else enc(c) for c in s)
+
+
+KING_LABEL = 'fd1a383d36528b'                     # FD "King:" 8B
+
+
+def fix_dq1_king_encouragement(rom, fl):
+    # Text (user-approved, v0.4.1): JP "sonata nara kitto ryuuou wo uchihoroboshi ... torimodoshite kureru de
+    # arou! / sekai no mina ga sono hi wo matte oru zo." RPGOne: "You have finally slain the Dragonlord, and
+    # returned peace to the world! / Everyone throughout the world has been waiting for this day." The new
+    # text is shorter: it is written in place with the same F0 and level branch after it, and the bytes left
+    # over are set to FF (nothing refers into them).
+    k = KING[fl]
+    at = k['speech'] + 10                         # after F1 <greeting> and FD King: 8B
+    tail = bytes([0xF0]) + bytes.fromhex(k['lvl']) + b'\xff'
+    old = (ktext('You have finally/ slain %s,/ and returned peace/ to the world!' % k['dl']) + b'\xf0'
+           + bytes.fromhex(KING_LABEL) + ktext('Everyone throughout/ the world has been/ waiting for this day.') + tail)
+    new = (ktext('You will surely/ slay %s/ and restore peace/ to the world!' % k['dl']) + b'\xf0'
+           + bytes.fromhex(KING_LABEL) + ktext('Everyone is waiting/ for that day.') + tail)
+    put(rom, 0x01, k['speech'], b'\xf1' + w16(k['greet']) + bytes.fromhex(KING_LABEL), b'\xf1' + w16(k['greet'])
+        + bytes.fromhex(KING_LABEL), 'king continue: speech start')
+    put(rom, 0x01, at, old, new + b'\xff' * (len(old) - len(new)), 'king continue: encouragement text')
+
+
+# v0.4.1. Staff of Rain old man ($01:ACF0, map $1C; JP $01:B194). First talk without the Silver Harp:
+# set $48, F1 call to his introduction, then D8 03 to the harp request (JP: F1 $B346, D8 03 $B3C9).
+# RPGOne's introduction ($AFF2) ends with a window split, D8 03 to the next line "<hero>, I want to test
+# your strength" (the two would not fit one 256-byte text buffer with long names). Inside an F1 call a
+# D8 03 restarts the message, so it ended after that line and the harp request only came on the second
+# talk. The split now goes to a stub that shows the same line and then restarts at the harp request.
+OLDMAN = {'dq': {'split': 0xB0C3, 'test': 0xB0C8, 'harp': 0xB0ED},
+          'dw': {'split': 0xB0C9, 'test': 0xB0CE, 'harp': 0xB0F3}}
+OLDMAN_STUB = 0xFEF0                              # bank $01, zero in JP, v2.0 DQ and v2.0 DW
+
+
+def drop_comma(rom, bank, at, before, after, what):
+    """Remove the comma at bank:at (approved for v0.4.1 wherever it ends a line that runs past the window).
+
+    before: text bytes that end with the comma (asserted, ending at `at`); after: the rest of the message up to
+    and including its FF (asserted). The rest moves left by one byte and the freed byte becomes FF; callers check
+    that nothing refers into the moved bytes."""
+    start = at - len(before) + 1
+    put(rom, bank, start, before + after, before[:-1] + after + b'\xff', what)
+
+
+# v0.4.1. Kol, DQ1 map $03 record 17 (DW $32:B2A9, DQ $32:B26C): "...looks upon the face of the hero...," ended
+# at x=210 in a 209-pixel row (continuation lines start 4 px in), so the comma straddled the window edge and its tail
+# was drawn at the left of the next row. The Japanese sentence ends at that window; the comma goes (approved).
+def fix_kol_hey_you_comma(rom, fl):
+    at = 0xB2CD if fl == 'dq' else 0xB30A
+    drop_comma(rom, 0x32, at, ktext('looks upon the face of the hero') + b'\x60\x51',
+               b'\xf0\xfd\x5f\x8b' + ktext('She will fall in love./What a lucky person!/He he he!') + b'\xff',
+               'Kol: comma after "hero..."')
+
+
+# v0.4.1. Dialogue lines that run past the window. RPGOne's text has no word wrap: a glyph that ends past x=209 of
+# the row is drawn at the start of the next row (continuation lines start 4 px in). Found by the full DQ1 Mesen sweep
+# with the widest hero name, "mmmmmmmm" (docs/V041_STAGE2_REPORT.md). Fixes are line breaks moved within the same
+# words, so nothing is reworded; same-length changes are written in place, a shorter one moves the rest of its message
+# left (freed bytes FF), a longer one goes through a stub (reword). (fid, flavor, bank, address, old, new, tail, stub);
+# tail = the bytes after old up to the message's FF, for shorter changes. Text: ltext() ('@' = the hero, '~' = '...').
+LT = {'/': 0xFE, ',': 0x51, '.': 0x50, '!': 0x58, '?': 0x59, "'": 0x55, '~': 0x60, '@': 0xF4, ':': 0x52}
+
+
+def ltext(s):
+    """Text notation of LINE_FIT: letters, space, / , . ! ? ' : ~ (= ...), @ (= F4, the hero), {hex} = raw bytes."""
+    out, i = b'', 0
+    while i < len(s):
+        if s[i] == '{':
+            j = s.index('}', i)
+            out += bytes.fromhex(s[i + 1:j]); i = j + 1
+        else:
+            out += bytes([LT[s[i]]]) if s[i] in LT else enc(s[i]); i += 1
+    return out
+
+
+LINE_FIT = [
+    # everyone: "It contains the Stones of Sunlight" ends at x=211 (map $23)
+    ('fit_stones_of_sunlight', 'dw', 0x32, 0xE2B6, "It contains the Stones of Sunlight/from the legendary Hero, Erdrick.",
+     "It contains the Stones of/Sunlight from the legendary/Hero, Erdrick.", None, None),
+    ('fit_stones_of_sunlight', 'dq', 0x32, 0xE20A, "It contains the Stones of Sunlight/from the legendary Hero, Roto.",
+     "It contains the Stones of/Sunlight from the legendary/Hero, Roto.", None, None),
+    # everyone (DW): "Are you a descendant of Erdrick?" ends at x=211 (map $01)
+    ('fit_dw_descendant', 'dw', 0x32, 0xA00A, "Are you a descendant of Erdrick?/Do you have any proof?",
+     "Are you a descendant/of Erdrick? Do you have/any proof?", None, None),
+    # long names: rainbow-bridge sage, "<hero>, when rain and sun join," (map $1B); the blank line goes, 4 rows kept
+    ('fit_rain_and_sun', 'dw', 0x32, 0xD508, "@, when rain and sun join,/a rainbow bridge will be formed.//Now go, and search it out!",
+     "@,/when rain and sun join,/a rainbow bridge will be formed./Now go, and search it out!", 'ff', None),
+    ('fit_rain_and_sun', 'dq', 0x32, 0xD475, "@, when rain and sun join,/a rainbow bridge will be formed.//Now go, and search it out!",
+     "@,/when rain and sun join,/a rainbow bridge will be formed./Now go, and search it out!", 'ff', None),
+    # long names: the hero's answer in the ending, "<hero>: No. If there's a country" (label = the hero's name)
+    ('fit_ending_answer', 'dw', 0x32, 0xF49E, "No. If there's a country/ for me to rule, then it must/ be one that I will found myself.",
+     "No./ If there's a country for me/ to rule, then it must be one/ that I will found myself.", None, 0xFD00),
+    ('fit_ending_answer', 'dq', 0x32, 0xF498, "No. If there's a country/ for me to rule, then it must/ be one that I will find myself.",
+     "No./ If there's a country for me/ to rule, then it must be one/ that I will find myself.", None, 0xFD00),
+    # long names: Kol, after Erdrick's Sword (record 19)
+    ('fit_kol_sword', 'dw', 0x32, 0xB97A, "Erdrick's sword, brave @!", "Erdrick's sword,/brave @!", None, None),
+    ('fit_kol_sword', 'dq', 0x32, 0xB932, "Roto's sword, Hero @!", "Roto's sword,/Hero @!", None, None),
+    # long names: the legend teller (maps $00, $06), "<hero>, you are a true hero"
+    ('fit_true_hero', 'dw', 0x32, 0xCA6E, "@, you are a true hero/from the bloodline of Erdrick!",
+     "@,/you are a true hero/from the bloodline of Erdrick!", None, None),
+    ('fit_true_hero', 'dq', 0x32, 0xC9E6, "@, you are a true hero/from the bloodline of Roto!",
+     "@,/you are a true hero/from the bloodline of Roto!", None, None),
+    # long names: the Staff of Rain old man after the exchange
+    ('fit_staff_wonderful', 'dw', 0x01, 0xB2E9, "You are wonderful @!", "You are wonderful/@!", None, None),
+    ('fit_staff_wonderful', 'dq', 0x01, 0xB2E0, "You are wonderful @!", "You are wonderful/@!", None, None),
+    # long names: the prayer (map $00 record 33), "the hero of legend, <hero>!". The window already has 4 rows (a
+    # 5th row typed without a wait is drawn over row 1), so the break moves: "...upon the hero / of legend, <hero>!".
+    # DQ: RPGOne's space before the comma ("Legend ,") goes as well
+    ('fit_prayer', 'dw', 0x32, 0x8ED9, "May the light shine upon/the hero of legend, @!",
+     "May the light shine upon the hero/of legend, @!", None, None),
+    ('fit_prayer', 'dq', 0x32, 0x8EBF, "May the light shine upon/the Hero of Legend , @!",
+     "May the light shine upon the Hero/of Legend, @!", 'e1b01015d84900d81100ff', None),
+    # long names: "<hero>, please be careful." (two NPCs)
+    ('fit_please_be_careful', 'dw', 0x01, 0xC842, "@, please be careful.", "@,/please be careful.", None, None),
+    ('fit_please_be_careful', 'dw', 0x32, 0x86FE, "@, please be careful.", "@,/please be careful.", None, None),
+    ('fit_please_be_careful', 'dq', 0x01, 0xC802, "@, please be careful.", "@,/please be careful.", None, None),
+    ('fit_please_be_careful', 'dq', 0x32, 0x8705, "@, please be careful.", "@,/please be careful.", None, None),
+    # long names (DW): "Gwaelin: Now then, <hero>..." (her lines start with a space after a break)
+    ('fit_dw_gwaelin_now_then', 'dw', 0x01, 0xC071, "Now then, @~", "Now then,/ @~", None, 0xFEF9),
+    # long names: the item keeper, "<hero> has anymore belongings." (shared script, bank $2B)
+    ('fit_keeper_belongings', 'dw', 0x2B, 0x860C, " /@ has anymore belongings.", " /@/has anymore belongings.", None, None),
+    ('fit_keeper_belongings', 'dq', 0x2B, 0x860C, " /@ has anymore belongings.", " /@/has anymore belongings.", None, None),
+    # long names: selling with an empty bag, "<hero> doesn't have an items!" (shared script)
+    ('fit_shop_no_items', 'dw', 0x2B, 0xBA75, "What?!/@ doesn't have an items!", "What?!/@/doesn't have an items!", None, None),
+    ('fit_shop_no_items', 'dq', 0x2B, 0xBA71, "What?!/@ doesn't have an items!", "What?!/@/doesn't have an items!", None, None),
+    # Dragon Quest II (dq2_line_breaks): the pages the DQ2 Mesen sweep found running past the row with the hero's
+    # name "mmmmmmmm" and each companion at the widest name the game can give him or her (Prince: Anthony DW /
+    # Tonnura DQ; Princess: Alyssa DW / Samantha DQ; docs/V041_STAGE2_REPORT.md). Same words; line breaks move
+    # ({f18901} etc. = a party member's name, {f595} = the lead). One DW page drops one of two trailing ellipses
+    # ("said.~~" -> "said.~").
+    # Don Mahone with a full bag: five rows under one "*:" label; the 5th is drawn over the first (the window only
+    # scrolls to a label's row). The first two rows join, so the reply keeps four rows (one byte shorter).
+    ('dq2_line_breaks', 'dw', 0x34, 0xA9A7, "I'm sorry,/ you're carrying/too many things./Get rid of something,/and talk to me again!",
+     "I'm sorry, you're carrying/too many things./Get rid of something,/and talk to me again!", 'ff', None),
+    ('dq2_line_breaks', 'dq', 0x34, 0xA98D, "I'm sorry,/ you're carrying/too many things./Get rid of something,/and talk to me again!",
+     "I'm sorry, you're carrying/too many things./Get rid of something,/and talk to me again!", 'ff', None),
+    # where a v0.3 lead-name stub holds the space before the name, the break goes there (same length)
+    ('dq2_line_breaks', 'dw', 0x34, 0xE024, "{5f}{8b}So you have come, {fc50e4}", "{5f}{8b}So you have come,/{fc50e4}", None, None),
+    ('dq2_line_breaks', 'dq', 0x34, 0xE01B, "{5f}{8b}So you have come {fc50e4}", "{5f}{8b}So you have come/{fc50e4}", None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xFAC0, ", {f595}", ",/{f595}", None, None),    # "Until we meet again, <lead>!"
+    ('dq2_line_breaks', 'dw', 0x14, 0xFAD0, ", {f595}", ",/{f595}", None, None),    # "We shall meet again, <lead>!"
+    ('dq2_line_breaks', 'dq', 0x14, 0xFAC0, "n {f595}", "n/{f595}", None, None),    # "Until we meet again <lead>!"
+    ('dq2_line_breaks', 'dq', 0x14, 0xFAD0, "n {f595}", "n/{f595}", None, None),    # "We shall meet again <lead>!"
+    ('dq2_line_breaks', 'dw', 0x14, 0xD989, '{5f}{8b}So you are Prince @/of Midenhall, and Prince {f18901} of Cannock.',
+     '{5f}{8b}So you are/Prince @/of Midenhall, and Prince/{f18901} of Cannock.', None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xBC39, '{e5}@ takes the Lottery Ticket!/{e1e8004c}',
+     '{e5}@ takes the/Lottery Ticket!/{e1e8004c}', None, None),
+    ('dq2_line_breaks', 'dw', 0x33, 0x9F84, 'Minister:{8b}If i remember,/ Prince @, when we saw/ you off, the King/ was in such a sad state.',
+     'Minister:{8b}If i remember,/ Prince @, when we/ saw you off, the King/ was in such a sad state.', None, None),
+    ('dq2_line_breaks', 'dw', 0x33, 0xA0BC, '{5f}{8b}Come now, Prince @~/The king is waiting!',
+     '{5f}{8b}Come now,/Prince @~/The king is waiting!', None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xB70B, '{5f}{8b}@!/The stories of your accomplishments/will be handed down/to each generation!',
+     '{5f}{8b}@!/The stories of your/accomplishments will be handed/down to each generation!', None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xA2D7, "{f18901}:{8b}Oh! Are you/ Prince @ of Midenhall?/ I've been searching for you!",
+     "{f18901}:{8b}Oh! Are you/ Prince @/ of Midenhall?/ I've been searching for you!", None, 0xFB58),
+    ('dq2_line_breaks', 'dw', 0x34, 0x9294, '{5f}{8b}So you have come, {f595}/I am the great{5e}grandson/of the Dragonlord,/the King of Kings.',
+     '{5f}{8b}So you have come,/{f595} I am/the great{5e}grandson of the/Dragonlord, the King of Kings.', None, None),
+    ('dq2_line_breaks', 'dw', 0x34, 0xBEB6, '{5f}{8b}The armor disappeared unnoticed/when someone snuck into/this back room.',
+     '{5f}{8b}The armor disappeared/unnoticed when someone snuck/into this back room.', None, None),
+    ('dq2_line_breaks', 'dw', 0x33, 0xBB60, '{5f}{8b}You will certainly become happier/if you believe in/Hargon with your heart!',
+     '{5f}{8b}You will certainly become/happier if you believe in/Hargon with your heart!', None, None),
+    ('dq2_line_breaks', 'dw', 0x33, 0xA8D1, '{5f}{8b}@, You have become/so respectable~/Your father in Midenhall/certainly will be surprised!',
+     '{5f}{8b}@, You have/become so respectable~/Your father in Midenhall/certainly will be surprised!', None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xB982, "{5f}{8b}Oh it's you Prince @!/On this occasion, truly/we wish to thank you!/Now please pass through.{eed600}",
+     "{5f}{8b}Oh it's you Prince/@! On this occasion,/truly we wish to thank you!/Now please pass through.{eed600}", None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0x856A, "King:{8b}@, you're already/ strong enough!",
+     "King:{8b}@, you're/ already strong enough!", None, None),
+    ('dq2_line_breaks', 'dw', 0x33, 0x8C81, '{5f}{8b}You defeated Hargon at long last!',
+     '{5f}{8b}You defeated Hargon/at long last!', None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xE65B, "{5f}{8b}My husband is always so drunk~/But I don't care,/because that's when/he's the happiest!",
+     "{5f}{8b}My husband is always so/drunk~ But I don't care,/because that's when/he's the happiest!", None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xA901, '{5f}{8b}Peace has returned to the world./Can you forgive me for stealing~',
+     '{5f}{8b}Peace has returned/to the world./Can you forgive me for stealing~', None, None),
+    ('dq2_line_breaks', 'dw', 0x34, 0x82EF, '{5f}{8b}The King has turned up missing~/It will soon be the end/of this country~',
+     '{5f}{8b}The King has/turned up missing~/It will soon be the end/of this country~', None, None),
+    ('dq2_line_breaks', 'dw', 0x14, 0xB2A3, '@ You must hurry,/ and vanquish',
+     '@ You must/ hurry, and vanquish', None, None),
+    ('dq2_line_breaks', 'dw', 0x33, 0xB60E, 'said.~~',
+     'said.~', 'fe133e3d554300463042433400483e44410043383c34fe3e3d003000463e3c303d003d3e43fe3e3500483e4441004243304344413450ff', None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xD94D, '{5f}{8b}So you are Prince @/of Laurasia, and Prince {f18901} of Sumaltria.',
+     '{5f}{8b}So you are/Prince @/of Laurasia, and Prince/{f18901} of Sumaltria.', None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xCFFB, "{f19201}:{8b}Father, it's me, {f19201}!",
+     "{f19201}:{8b}Father, it's me,/ {f19201}!", None, 0xFB40),
+    ('dq2_line_breaks', 'dq', 0x14, 0xBC0E, '{e5}@ takes the Lottery Ticket!/{e1e8004c}',
+     '{e5}@ takes the/Lottery Ticket!/{e1e8004c}', None, None),
+    ('dq2_line_breaks', 'dq', 0x33, 0x9F86, 'Minister:{8b}If I remember,/ Prince @, when we saw/ you off, the King/ was in such a sad state.',
+     'Minister:{8b}If I remember,/ Prince @, when we/ saw you off, the King/ was in such a sad state.', None, None),
+    ('dq2_line_breaks', 'dq', 0x33, 0xA0BE, '{5f}{8b}Come now, Prince @~/The King is waiting!',
+     '{5f}{8b}Come now,/Prince @~/The King is waiting!', None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xB6E5, '{5f}{8b}@!/The stories of your accomplishments/will be handed down/to each generation!',
+     '{5f}{8b}@!/The stories of your/accomplishments will be handed/down to each generation!', None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xA2C8, "{f18901}:{8b}Oh! Are you/ Prince @ of Laurasia?/ I've been searching for you!",
+     "{f18901}:{8b}Oh! Are you/ Prince @/ of Laurasia?/ I've been searching for you!", None, 0xFB58),
+    ('dq2_line_breaks', 'dq', 0x34, 0x928C, '{5f}{8b}So you have come {f595}/I am the great{5e}grandson/of King Dragon,/the King of Kings.',
+     '{5f}{8b}So you have come/{f595} I am/the great{5e}grandson of/King Dragon, the King of Kings.', None, None),
+    ('dq2_line_breaks', 'dq', 0x34, 0xBEB5, '{5f}{8b}The armor disappeared unnoticed/when someone snuck into/this back room.',
+     '{5f}{8b}The armor disappeared/unnoticed when someone snuck/into this back room.', None, None),
+    ('dq2_line_breaks', 'dq', 0x33, 0xBB47, '{5f}{8b}You will certainly become happier/if you believe in/Hargon with your heart!',
+     '{5f}{8b}You will certainly become/happier if you believe in/Hargon with your heart!', None, None),
+    ('dq2_line_breaks', 'dq', 0x33, 0xA8D1, '{5f}{8b}@, You have become/so respectable~/Your father in Laurasia/certainly will be surprised!',
+     '{5f}{8b}@, You have/become so respectable~/Your father in Laurasia/certainly will be surprised!', None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xB952, "{5f}{8b}Oh it's you Prince @!/On this occasion, truly/we wish to thank you!/Now please pass through.{eed600}",
+     "{5f}{8b}Oh it's you Prince/@! On this occasion,/truly we wish to thank you!/Now please pass through.{eed600}", None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0x856A, "King:{8b} @, you're already/ strong enough!",
+     "King:{8b} @, you're/ already strong enough!", None, None),
+    ('dq2_line_breaks', 'dq', 0x33, 0x8C81, '{5f}{8b}You defeated Hargon at long last!',
+     '{5f}{8b}You defeated Hargon/at long last!', None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xE607, "{5f}{8b}My husband is always so drunk~/But I don't care,/because that's when/he's the happiest!",
+     "{5f}{8b}My husband is always so/drunk~ But I don't care,/because that's when/he's the happiest!", None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xA8EB, '{5f}{8b}Peace has returned to the world./Can you forgive me for stealing~',
+     '{5f}{8b}Peace has returned/to the world./Can you forgive me for stealing~', None, None),
+    ('dq2_line_breaks', 'dq', 0x34, 0x82E6, '{5f}{8b}The King has turned up missing~/It will soon be the end/of this country~',
+     '{5f}{8b}The King has/turned up missing~/It will soon be the end/of this country~', None, None),
+    ('dq2_line_breaks', 'dq', 0x14, 0xB28A, '@ You must hurry,/ and vanquish',
+     '@ You must/ hurry, and vanquish', None, None),
+    # Search, both games: "<name> searched all around..." is 220 px with an 8-letter name (209 fit); the break goes
+    # after "searched" (same length). Seven copies per flavor (DQ1 $01/$32, shared $2B, DQ2 $33).
+] + [('search_line_break', fl, bank, at, 'searched all around', 'searched/all around', None, None)
+     for fl, sites in (('dw', ((0x01, 0xC908), (0x01, 0xC94D), (0x2B, 0x8D55), (0x2B, 0xA32F), (0x32, 0xF869),
+                                (0x32, 0xF8AC), (0x33, 0xCADB))),
+                       ('dq', ((0x01, 0xC908), (0x01, 0xC94D), (0x2B, 0x8D53), (0x2B, 0xA326), (0x32, 0xF85B),
+                                (0x32, 0xF89E), (0x33, 0xCA8F))))
+     for bank, at in sites] + [
+    # the throne's breeze (DQ1, shared $2B) follows the Search line in the same window: its three rows become two, so
+    # the window keeps four rows (one byte shorter)
+    ('search_line_break', 'dw', 0x2B, 0xA347, 'You felt a breeze/{fd}coming from the/{fd}back of the throne.',
+     'You felt a breeze coming/{fd}from the back of the throne.', 'ff', None),
+    ('search_line_break', 'dq', 0x2B, 0xA33E, 'You felt a breeze/{fd}coming from the/{fd}back of the throne.',
+     'You felt a breeze coming/{fd}from the back of the throne.', 'ff', None),
+]
+
+
+def line_fit(fid):
+    def fn(rom, fl):
+        for f, flv, bank, at, old, new, tail, stub in LINE_FIT:
+            if f != fid or flv != fl:
+                continue
+            o_, n_ = ltext(old), ltext(new)
+            what = '%s %02X:%04X' % (fid, bank, at)
+            if len(n_) == len(o_):
+                put(rom, bank, at, o_, n_, what)
+            elif len(n_) < len(o_):
+                t = bytes.fromhex(tail)
+                assert t.endswith(b'\xff'), what
+                put(rom, bank, at, o_ + t, n_ + t + b'\xff' * (len(o_) - len(n_)), what)
+            else:
+                reword(rom, bank, at, o_, n_, stub, what)
+    return fn
+
+
+# v0.4.1. Inns (shared script $2B:AD80): "Would you like to stay with us?" has no line break before D8 15, whose
+# not-enough-gold reply ($2B:ADEE) starts with FD, so "*: I'm terribly sorry.." was drawn on the question's row past
+# its end. RPGOne's other two replies start with FE. The first target of D8 15 now goes to a stub: FE, then FC to the
+# reply. Nothing else moves.
+INN_STUB = 0xD7A0                                 # bank $2B, zero in JP, v2.0 DQ and v2.0 DW
+
+
+def fix_inn_short_of_gold_row(rom, fl):
+    put(rom, 0x2B, 0xADE4, 'd81503eead29aecbae', 'd81503' + w16(INN_STUB).hex() + '29aecbae', 'inn: D8 15 first target')
+    put(rom, 0x2B, INN_STUB, bytes(4), b'\xfe' + fc(0xADEE), 'inn: stub')
+
+
+# v0.4.1. Dragon Quest II: a reply that starts with a speaker label right after text on the same row, because the
+# branch that leads to it skips the wait (F0) the other branch has. It was drawn after the previous words and ran
+# past the row (found by the DQ2 sweep; docs/V041_STAGE2_REPORT.md). (flavor, kind, bank, address, data):
+#  'swap': the F0 moves ahead of the test, so both branches wait (same length);
+#  'stub': the branch target param at address now leads to a stub F0, FC <old target>;
+#  'reword': text with the F0 inserted, through a stub (DW has that F0).
+REPLY_ROWS = [
+    # Midenhall Castle gate: "Welcome to Midenhall Castle!" / hero dead (E9 [0C09]==0) -> "*: Oh!" on the same row
+    ('dw', 'swap', 0x33, 0xB45F, ('e9090c0095b4f0', 'f0e9090c0095b4')),
+    ('dq', 'swap', 0x33, 0xB45A, ('e9090c0090b4f0', 'f0e9090c0090b4')),
+    # Rouge Fastfinger, Watergate Key with a full bag (D8 24 full target): "I'm sorry.*: You guys have too many items."
+    ('dw', 'stub', 0x34, 0xDF58, ('d8240264df60df', 0xE600)),
+    ('dq', 'stub', 0x34, 0xDF4F, ('d824025bdf57df', 0xE600)),
+    # Don Mahone, Water Flying Cloth with a full bag: "...accompanying you in it.*: I'm sorry,"
+    ('dw', 'stub', 0x34, 0xA998, ('d82402a4a9a0a9', 0xE604)),
+    ('dq', 'stub', 0x34, 0xA97E, ('d824028aa986a9', 0xE604)),
+    # DQ: King of Midenhall, "...of killing Hargon..." then the level talk without the wait DW has
+    ('dq', 'reword', 0x14, 0xB129, ('60ee0a00', '60f0ee0a00', 0xFC00)),
+    # DQ: King of Midenhall, "He hasn't come back here." then the level talk, the same missing wait
+    ('dq', 'reword', 0x14, 0xAFF2, ('50ee0800', '50f0ee0800', 0xFC08)),
+    # DQ: "...the one to kill Hargon..." then the Gold Key question (EB item check) without a wait
+    ('dq', 'stub', 0x34, 0x9F67, ('eb556c9f', 0xE608)),
+]
+
+
+def fix_dq2_reply_rows(rom, fl):
+    for flv, kind, bank, at, data in REPLY_ROWS:
+        if flv != fl:
+            continue
+        what = 'dq2 reply row %02X:%04X' % (bank, at)
+        if kind == 'swap':
+            put(rom, bank, at, data[0], data[1], what)
+        elif kind == 'reword':
+            reword(rom, bank, at, data[0], data[1], data[2], what)
+        else:
+            old, stub = bytes.fromhex(data[0]), data[1]
+            p = 3 if old[0] == 0xD8 else 2                # first target: D8 cmd n lo hi / EB item lo hi
+            tgt = old[p] | old[p + 1] << 8
+            new = old[:p] + w16(stub) + old[p + 2:]
+            put(rom, bank, stub, bytes(4), b'\xf0' + fc(tgt), what + ' (stub)')
+            put(rom, bank, at, old, new, what)
+
+
+def fix_staff_of_rain_intro(rom, fl):
+    m = OLDMAN[fl]
+    goto = lambda t: bytes([0xD8, 0x03, 0x01]) + w16(t)
+    put(rom, 0x01, 0xAD09, 'ee4800f1f2af' + goto(m['harp']).hex() + 'ff',
+        'ee4800f1f2af' + goto(m['harp']).hex() + 'ff', 'old man: first talk calls the introduction')
+    put(rom, 0x01, OLDMAN_STUB, bytes(9), b'\xf1' + w16(m['test']) + goto(m['harp']) + b'\xff', 'old man: stub')
+    put(rom, 0x01, m['split'], goto(m['test']), goto(OLDMAN_STUB), 'old man: introduction split')
 
 
 # ---------------------------------------------------------------- DQ2 menus
@@ -184,6 +525,107 @@ def fix_status_view(rom, fl):
     # " View" at $31:FF00 (free in both flavors), same 8-cell width as the others.
     put(rom, 0x31, 0xFF00, '00' * 11, '9d00' + enc('View').hex() + '000000a7ff', 'view line')
     put(rom, 0x31, 0x838A, '9483', '00ff', 'status submenu row 3')
+
+
+# v0.4.1. Dragon Quest II NPC records (per map, list pointer at $1C:AB39 + (map - $24) * 2, 13 bytes each, text
+# pointer at +2) that RPGOne left pointing at Japanese text or at the wrong message.
+def npc_ptr(rom, m, i):
+    lst = rom[off(0x1C, 0xAB39 + (m - 0x24) * 2)] | rom[off(0x1C, 0xAB39 + (m - 0x24) * 2) + 1] << 8
+    return lst + 13 * i + 2                        # bank $1C address of the record's 3-byte text pointer
+
+
+def repoint(rom, m, i, old, new, what):
+    put(rom, 0x1C, npc_ptr(rom, m, i), old.to_bytes(3, 'little'), new.to_bytes(3, 'little'), what)
+
+
+# Maps $92, $AF and $BB are variants of maps $93 (Hargon's castle grounds), $A3 (Hargon's room) and $A4 (the Rhone
+# shrine). JP gives the variant's record the same text as the base map's; RPGOne repointed the base map's record to
+# its English but left the variant's on the Japanese bytes, which print as garbage in the English font. Each variant
+# record now points at RPGOne's English for that same Japanese message: $92: "This is Midenhall Castle." (DQ: Laurasia;
+# JP $0F:EC90), $AF: Hargon's "Who's there?..." (JP $0F:ED0B), $BB: the traveler's-gate nun (JP $0F:F13F).
+# (map, record, JP pointer, DW target, DQ target)
+TWIN_TEXT = [(0x92, 0, 0x0FEC90, 0x33C0E3, 0x33C0BE), (0xAF, 0, 0x0FED0B, 0x33C1B0, 0x33C187),
+             (0xBB, 0, 0x0FF13F, 0x33C958, 0x33C91E)]
+
+
+def fix_dq2_twin_map_text(rom, fl):
+    for m, i, jp, dw, dq in TWIN_TEXT:
+        repoint(rom, m, i, jp, dw if fl == 'dw' else dq, 'twin map %02X record %d' % (m, i))
+
+
+# Map $B9 is the false throne room of map $90 (Hargon's castle: the King who says he now serves Hargon) as one of the
+# scenes of the DQ2 ending tour (door entry 551, reached only from the tour table $29:F5E6). JP gives its five records
+# the same messages as map $90's; RPGOne translated them for map $90 and left map $B9 on the Japanese bytes. Each record
+# now points at RPGOne's English for the same message, as for the twin maps. Same list format as TWIN_TEXT.
+THRONE_TEXT = [(0xB9, 0, 0x0FE976, 0x33BBD6, 0x33BBB5), (0xB9, 1, 0x0FE9D4, 0x33BC67, 0x33BC46),
+               (0xB9, 2, 0x0FEAA3, 0x33BDAB, 0x33BD8A), (0xB9, 3, 0x0FEAE1, 0x33BE16, 0x33BDF2),
+               (0xB9, 4, 0x0FEB68, 0x33BF23, 0x33BEFE)]
+
+
+def fix_dq2_illusion_throne_room(rom, fl):
+    for m, i, jp, dw, dq in THRONE_TEXT:
+        repoint(rom, m, i, jp, dw if fl == 'dw' else dq, 'false throne room (map B9) record %d' % i)
+
+
+# Map $A9 is Leftwyne in the DQ2 ending tour (door entry 535, tour table $29:F5E6). Its record 13 is the man startled
+# while relieving himself (JP $14:9356, the same message as map $28 record 18). RPGOne's English for it is at $14:A116
+# (DW) / $14:A107 (DQ), where map $28 points; map $A9's pointer has the same address in bank $34, which lands in other
+# text (DQ: 2 bytes into a merchant's rumor; DW: the tail "he likes."). The bank byte is corrected.
+LEFTWYNE = {'dw': (0x34A116, 0x14A116), 'dq': (0x34A107, 0x14A107)}
+
+
+def fix_dq2_leftwyne_man(rom, fl):
+    old, new = LEFTWYNE[fl]
+    repoint(rom, 0xA9, 13, old, new, 'Leftwyne man (map A9) record 13')
+
+
+# Map $93: Hargon's castle grounds. RPGOne's text pointers for records 0, 1, 5 and 6 are shifted by one message
+# against JP ($1C:DFAC list, compared with JP's records): record 0 (JP $0F:EC90 "This is Midenhall Castle.") pointed at
+# the monsters' "Ke ke ke ke! You good people had been fooled..." with its battle script, so that NPC started the
+# battle; record 1 (JP $0F:EC7D, the inn greeting) pointed at "This is Midenhall Castle."; records 5 and 6 (JP
+# $0F:ECA3, the reveal and the battle) started on that message's second page, without "Ke ke ke ke! ...". Records 0, 5
+# and 6 now point where JP's do in RPGOne's English. RPGOne has no English for the inn greeting (JP "tabibito no
+# yado ni youkoso..."): new line in RPGOne's inn wording ("Welcome to the Traveler's Inn.", $2B:AD8F) with JP's trailing
+# dots, in free space in bank $34 (zero in v2.0 DQ and DW). (record, JP pointer, (DW old, new), (DQ old, new))
+GROUNDS = [(0, 0x0FEC90, (0x33C100, 0x33C0E3), (0x33C0DA, 0x33C0BE)),
+           (5, 0x0FECA3, (0x33C131, 0x33C100), (0x33C10B, 0x33C0DA)),
+           (6, 0x0FECA3, (0x33C131, 0x33C100), (0x33C10B, 0x33C0DA))]
+GROUNDS_INN = (1, 0x0FEC7D, 0x33C0E3, 0x33C0BE)
+GROUNDS_INN_AT = 0xF000
+GROUNDS_INN_TEXT = "{fd}{5f}{8b}Welcome to the Traveler's Inn~{ff}"
+
+
+def fix_dq2_illusion_castle_grounds(rom, fl):
+    for i, jp, dw, dq in GROUNDS:
+        old, new = dw if fl == 'dw' else dq
+        repoint(rom, 0x93, i, old, new, 'castle grounds (map 93) record %d' % i)
+    text = ltext(GROUNDS_INN_TEXT)
+    put(rom, 0x34, GROUNDS_INN_AT, bytes(len(text)), text, 'castle grounds inn greeting')
+    i, jp, dw, dq = GROUNDS_INN
+    repoint(rom, 0x93, i, dw if fl == 'dw' else dq, 0x340000 | GROUNDS_INN_AT, 'castle grounds (map 93) record %d' % i)
+
+
+# DW: "...the one to kill Hargon..." then, with the Golden Key, "By the way... Is that the Golden Key?". RPGOne's DW
+# text lost the EB opcode of the item test (DQ and JP $14:D1F1 have EB 55 <target>), so the operand bytes 55 84 9F
+# print as stray glyphs and the Golden Key question never comes. The test is restored through a stub, with the wait
+# before the question that v0.4.1 gives DQ (dq2_reply_rows): stub = 60 EB 55 <+6> FF F0 FC 9F84.
+GOLD_KEY_STUB = 0xE610
+
+
+def fix_dw_golden_key_check(rom, fl):
+    if fl != 'dw':
+        return
+    s = GOLD_KEY_STUB
+    put(rom, 0x34, s, bytes(10), bytes.fromhex('60eb55') + w16(s + 6) + b'\xff\xf0' + fc(0x9F84), 'gold key stub')
+    put(rom, 0x34, 0x9F7F, '6055849fff', fc(s) + b'\x9f\xff', 'gold key test')
+
+
+# DQ1, DQ flavor: "...the Fairy Flute from my son." F0 then two junk bytes F8 BD (blank 7-px glyphs) before
+# "*: Have you obtained the flute?", which started 14 px in. DW has F0 FD there. The bytes are skipped via a stub.
+def fix_dq1_flute_indent(rom, fl):
+    if fl != 'dq':
+        return
+    reword(rom, 0x32, 0xBDF5, 'f0f8bd', 'f0', 0xFD40, 'flute indent')
 
 
 # ---------------------------------------------------------------- DQ2 second prince
@@ -638,6 +1080,12 @@ def reword(rom, bank, at, old, new, stub, what):
         return
     k = len(old) - 3
     assert k >= 0 and stub, what
+    # the split must fall between whole codes, never inside F1 lo hi / F5 xx / D8 ... (the stub resumes reading there)
+    q = 0
+    while q < k:
+        q += {0xF1: 3, 0xF5: 2, 0xF6: 3, 0xDB: 3, 0xE1: 4, 0xE0: 5, 0xEE: 3, 0xEF: 3, 0xFC: 3,
+              0xD8: 3 + 2 * new[q + 2] if new[q] == 0xD8 and q + 2 < len(new) else 1}.get(new[q], 1)
+    assert q == k, '%s: reword split inside a code' % what
     tail = new[k:] + fc(at + len(old))
     put(rom, bank, stub, bytes(len(tail)), tail, what + ' (stub)')
     put(rom, bank, at, old, new[:k] + fc(stub), what)
@@ -1576,6 +2024,17 @@ FIXES += [('item_message_name_19', fix_item_message_name_19), ('dq_chain_sickle'
           ('dq_stone_tablet', fix_dq_stone_tablet)]
 V04_STAGE2 = ['item_message_name_19', 'dq_chain_sickle', 'dq_hades_shield', 'dq_hades_shield_rows', 'dq_stone_tablet']
 V04 = V04_STAGE1 + V04_STAGE2
+# v0.4.1
+FIXES += [('dq1_king_load_exp', fix_dq1_king_load_exp), ('dq1_king_encouragement', fix_dq1_king_encouragement),
+          ('staff_of_rain_intro', fix_staff_of_rain_intro), ('kol_hey_you_comma', fix_kol_hey_you_comma),
+          ('inn_short_of_gold_row', fix_inn_short_of_gold_row), ('dq2_reply_rows', fix_dq2_reply_rows),
+          ('dq2_twin_map_text', fix_dq2_twin_map_text), ('dq2_illusion_throne_room', fix_dq2_illusion_throne_room),
+          ('dq2_leftwyne_man', fix_dq2_leftwyne_man), ('dw_golden_key_check', fix_dw_golden_key_check),
+          ('dq1_flute_indent', fix_dq1_flute_indent), ('dq2_illusion_castle_grounds', fix_dq2_illusion_castle_grounds)]
+FIXES += [(fid, line_fit(fid)) for fid in dict.fromkeys(f for f, *_ in LINE_FIT)]
+V041 = ['dq1_king_load_exp', 'dq1_king_encouragement', 'staff_of_rain_intro', 'kol_hey_you_comma',
+        'inn_short_of_gold_row', 'dq2_reply_rows', 'dq2_twin_map_text', 'dq2_illusion_throne_room',
+        'dq2_leftwyne_man', 'dw_golden_key_check', 'dq1_flute_indent', 'dq2_illusion_castle_grounds'] + list(dict.fromkeys(f for f, *_ in LINE_FIT))
 
 
 def bps_create(src, dst):

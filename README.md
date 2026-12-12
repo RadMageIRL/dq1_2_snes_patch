@@ -28,8 +28,11 @@ Their wording is kept. The exceptions are listed below: a stray digit in the Pri
 Love message, a new menu word, "View", in the Dragon Quest II Status menu, and in v0.3
 spelling mistakes, names that disagree with the same flavor's own item list or with the
 rest of its script, and a few broken lines rebuilt from RPGOne's own wording. In v0.4:
-the companions' names and three item names in the DQ flavor. Everything else I changed
-is code, pointers, control bytes, line breaks, or which name a line prints.
+the companions' names and three item names in the DQ flavor. In v0.4.1: the King's
+encouragement when you continue a Dragon Quest I game, worded as the Japanese line means
+it, one new line for an innkeeper RPGOne left untranslated, and a comma and an ellipsis
+removed where a line ran past the window. Everything else I changed is code, pointers,
+control bytes, line breaks, or which name a line prints.
 
 ---
 
@@ -194,18 +197,34 @@ flavor has it right.
 
 ![Before and after: "I hope that you are safe, 4Rad." in RPGOne v2.0, "I hope that you are safe, Rad." with this patch](screenshots/princess-love.png)
 
-### Dragon Quest I: the King's victory speech is skipped (both flavors)
+### Dragon Quest I: the King when you continue a saved game (both flavors; corrected in v0.4.1)
 
-**What you see.** Nothing, which is the problem: "You have finally slain King Dragon,
-and returned peace to the world!" is translated in the ROM but never shown.
+**A correction first.** Versions 0.1 to 0.4.0 of this page called this "the King's
+victory speech" and said this patch made it reachable. That was wrong. The speech is the
+King's encouragement when you continue a saved game: in the Japanese script he says that
+you will surely defeat King Dragon and restore peace, and that everyone is waiting for
+that day. RPGOne translated it in the past tense ("You have finally slain King Dragon,
+and returned peace to the world!") and pointed the branch past it. In v0.1 I pointed the
+branch back at it, as the Japanese script does, but read the speech from RPGOne's
+English instead of the Japanese. So from v0.1 to v0.4.0, every time you continued a
+game, the King congratulated you on a victory you had not won yet and then greeted you a
+second time. A player reported it on GitHub.
 
-**Why.** The branch that leads to it (flag `$3B`, `$01:BD10`) points to the level and
-save talk that follows the speech instead of to the speech. The Japanese branch points
-to the speech.
+**What you see.** When you continue a saved game, the King greets you but never tells you
+how much experience you need for the next level, as he does when you talk to him.
 
-**What I changed.** Pointed it at the speech.
+**Why.** His greeting for a continued game (`$01:BD10` DQ, `$01:BD20` DW) follows the
+Japanese order: greeting, encouragement, the experience you need, then "When your level
+has risen, come back and see me." Besides skipping the encouragement, RPGOne's next line
+(`$01:BDCB` DQ, `$01:BDDE` DW) prints the greeting again where the Japanese script
+prints the experience line.
 
-![Before and after: the King says "When your level has risen, come back and see me" in RPGOne v2.0; with this patch "You have finally slain King Dragon, and returned peace to the world!"](screenshots/victory-speech.png)
+**What I changed.** The branch still leads to the encouragement, now worded as the
+Japanese line means it: "You will surely slay King Dragon and restore peace to the
+world!" and "Everyone is waiting for that day." ("the Dragonlord" in DW). The next line
+prints RPGOne's own experience line, the one the King uses when you talk to him.
+
+![Before and after, after continuing a saved game: in RPGOne v2.0 the King says "When your level has risen, come back and see me" without the experience needed; with this patch he says "You will surely slay King Dragon and restore peace to the world!", then how much experience you need](screenshots/king-continue.png)
 
 ### Dragon Quest I: the princess says goodbye twice (both flavors)
 
@@ -358,6 +377,136 @@ Both flavors unless marked.
   its own name ("Tablet of Erdrick" in DW). I found no way to get this item in normal
   play, so few players can have seen this.
 
+### Fixed in v0.4.1
+
+The first three were reported on GitHub; the rest turned up when I checked every
+conversation in both games for the same kind of problem as the third, and while
+looking into what that check found. Both flavors unless marked. One of these was my own
+mistake (the King, from v0.1); everything else was already in RPGOne v2.0.
+
+**The King when you continue a saved game (Dragon Quest I)**
+
+- He now tells you how much experience you need for the next level, and his
+  encouragement no longer says that you have already slain King Dragon (the Dragonlord
+  in DW). RPGOne's text never showed the experience needed on Continue and had the
+  encouragement in the past tense, but skipped it; my v0.1 fix made it appear. See
+  "Dragon Quest I: the King when you continue a saved game" above.
+
+**The old man with the Staff of Rain (Dragon Quest I; Rain Cloud Staff in DQ)**
+
+- **What you see.** The first time you talk to him, he says he wants to test your
+  strength and the conversation ends. Only the second time does he ask you for the
+  Silver Harp.
+- **Why.** RPGOne split his introduction into two windows with a jump, because the
+  whole introduction does not fit the game's 256-byte text buffer with long names. The
+  game shows the introduction as a sub-message, and a jump inside a sub-message ends the
+  whole conversation, so his request for the harp, which comes after it, was never
+  reached on the first talk.
+- **What I changed.** The jump now goes to a 9-byte stub in free space (`$01:FEF0`) that
+  shows the same line and then goes on to his request. No text changes. Bringing him the
+  harp works as before.
+
+**Text that runs past the edge of the window (both games)**
+
+- **What you see.** In Kol, a villager says "...when a beautiful woman looks upon the
+  face of the hero...," and the comma is cut at the right edge of the window, with the
+  rest of it drawn at the start of the empty row below. A few other lines do the same,
+  most of them only with a long hero name, where the end of the name lands on the next
+  row.
+- **Why.** RPGOne's text has no word wrap. Each letter is drawn at a running position,
+  and a letter that ends past the 209-pixel row is drawn at the start of the next row.
+  The lines below are too wide for that, every time or with a wide 8-letter name (rows
+  after the first also start 4 pixels in).
+- **How I found them.** In Mesen 2, every conversation in both games, every branch of
+  it, the shops, the inns and the item keeper, with the game's own drawing position
+  logged after every letter. The hero was named "mmmmmmmm" (88 pixels, the widest name
+  you can enter); in Dragon Quest II the Prince and the Princess had the widest names the
+  game can give them, since you do not name them yourself.
+- **What I changed.** Only where a line passes the edge, and only the line breaks, so
+  every line keeps its words: one comma removed (Kol) and, in DQ, one space before a
+  comma. For everyone: the Kol villager; "It contains the Stones of Sunlight..." (the
+  Stones of Sunlight shrine); "Are you a descendant of Erdrick?" (DW); and at an inn,
+  "I'm terribly sorry.." when you are short of gold, which started on the question's row
+  and now starts on its own. With long names: the sage at the rainbow bridge ("<name>,
+  when rain and sun join..."; the blank row in that speech goes so the window keeps four
+  rows), your answer in the ending, the old man in Kol after you have Erdrick's Sword
+  (Roto's Sword in DQ), "<name>, you are a true hero", the Staff of Rain old man's "You
+  are wonderful <name>!", the prayer "the hero of legend, <name>!", "<name>, please be
+  careful." (two people), Gwaelin's "Now then, <name>..." (DW), the item keeper's "<name>
+  has anymore belongings." and a shop's "<name> doesn't have an items!" The last two are
+  in a script both games share, so they are fixed in Dragon Quest II too.
+- **Dragon Quest II.** For everyone: "The stories of your accomplishments...", "The armor
+  disappeared unnoticed...", "You will certainly become happier...", "My husband is
+  always so drunk...", "Peace has returned to the world.", "The King has turned up
+  missing...", "You defeated Hargon at long last!" and, in DW, "Pl...Please forget what I
+  said......" (one of the two closing ellipses removed). With a long hero name: 13 more
+  lines (14 in DQ), such as "So you are Prince <name> of Midenhall, and Prince <name> of
+  Cannock." and "Until we meet again, <name>!"; in DQ also "Father, it's me, Samantha!",
+  the one line a companion's name is long enough to push past the edge. Line breaks
+  only, as above.
+- **Search, both games.** "<name> searched all around..." ran past the edge with names
+  wider than about 81 pixels. The break now comes after "searched". After the Search
+  behind the throne in Dragon Quest I, "You felt a breeze coming from the back of the
+  throne." now takes two rows instead of three, so the window keeps four rows.
+- **Replies that started on the previous row (Dragon Quest II).** A few replies begin with
+  the speaker's mark right after the previous words, on the same row, because the branch
+  that leads to them skips the pause the other branch has: at the gate of Midenhall
+  Castle when the hero is dead ("Welcome to Midenhall Castle!*: Oh!"), and when Rouge
+  Fastfinger or Don Mahone give you an item while your bag is full ("...I'm sorry.*: You
+  guys have too many items."). In DQ also after two of the King of Midenhall's lines
+  ("...of killing Hargon..." and "He hasn't come back here.") and a man's "...the one to
+  kill Hargon..." when you have the Golden Key. Each now pauses first, as the other
+  branch does. Don Mahone's reply then showed a second problem: it has five rows after
+  one speaker mark, and the window only scrolls to a speaker mark, so the fifth row was
+  drawn over the first. Its first two rows now share one row ("I'm sorry, you're
+  carrying"), so the reply fits the window's four rows.
+- In everything I checked (every conversation in both games, their shops, inns and item
+  keepers, and the Search messages), every line now fits with any name you can enter.
+
+**Text pointed at the wrong message or left on the Japanese bytes (Dragon Quest II)**
+
+- **What you see.** In the grounds of Hargon's castle, talking to the wrong person starts
+  a battle, and a few other people show garbled letters or a line that belongs to
+  someone else. Each person on a map has a record that says where their text is. The
+  Japanese game often gives several records the same message; RPGOne translated the
+  message and updated some of those records but not all, or updated them one message
+  off.
+- **The grounds of Hargon's castle.** There are people there you cannot see who talk as
+  if you were at home ("This is Midenhall Castle.", an inn, an item shop), and two
+  monsters who say "Ke ke ke ke! You good people had been fooled..." and attack. RPGOne's
+  records there were one message off: the voice that should say "This is Midenhall
+  Castle." (Laurasia in DQ) said the monsters' speech and started their battle, the
+  innkeeper said "This is Midenhall Castle.", and the two monsters started on the second
+  page of their speech, skipping "Ke ke ke ke! You good people had been fooled." Each
+  record now points where the Japanese game's does, so only the two monsters start the
+  battle. RPGOne has no English for the innkeeper's greeting, so it gets the one new line
+  of English in this version, in RPGOne's usual inn wording: "Welcome to the Traveler's
+  Inn..."
+- **RPGOne's existing English, pointed at.** A record on the Rhone plateau now says "This
+  is Midenhall Castle." (Laurasia in DQ), as the same Japanese message does elsewhere.
+  The staff roll at the end of Dragon Quest II shows the people of several places, and
+  four of its scenes had records on Japanese bytes or on other text: Hargon's room
+  (Hargon's "Who's there?..."), the Rhone shrine (its nun), your castle's throne room
+  (the dancer, the maids and the King, the same people as in the false throne room in
+  Hargon's castle) and Leftwyne (a man startled while relieving himself, whose record
+  pointed one bank off, into other text). Each now points at the English RPGOne wrote for
+  the same message elsewhere. No one can be talked to during the staff roll, so these
+  are not visible in play; they make the data match the Japanese game. No new text.
+- **The Golden Key question (DW).** A man who says "...the one to kill Hargon..." should
+  then ask about the Golden Key if you have it. RPGOne's DW text lost the first byte of
+  that item check, so three stray letters were printed and the question never came. The
+  check is back, as in DQ and the Japanese game, with the pause before the question.
+- **How I checked it.** I have no save that late in the game, so I placed the party in
+  the grounds of Hargon's castle directly in Mesen 2 and talked to each of these people,
+  on this patch and on RPGOne v2.0, in both flavors. The staff roll was run in Mesen
+  with the button pressed throughout: it shows these scenes, and no one can be talked to.
+
+**A line that started a little to the right (Dragon Quest I, DQ flavor)**
+
+- "*: Have you obtained the flute?", after "...the Fairy Flute from my son.", started
+  14 pixels in because of two stray bytes before it that print as blanks. They are
+  skipped now; DW never had them.
+
 ---
 
 ## Known issues this patch does not fix
@@ -409,23 +558,23 @@ Patched ROM:
 
 | | Size | CRC32 | SHA-1 |
 |---|---|---|---|
-| DQ, headerless | 2,097,152 | `1EA20599` | `db4c8b53e32017979996a9e8cf6938d293756d51` |
-| DQ, headered | 2,097,664 | `03EE4572` | `a3828b153cefb64f8a2b1457d939e6baf1e03a36` |
-| DW, headerless | 2,097,152 | `46BD3728` | `8c2817ceb064cd14897a0ee0eff8aeec14899f78` |
-| DW, headered | 2,097,664 | `5BF177C3` | `2567e2c5ca5d7ab980527a2d5e14ac440be5fe38` |
+| DQ, headerless | 2,097,152 | `444CF24E` | `1ee7973191982b1291f92754007d948cbe2b45e4` |
+| DQ, headered | 2,097,664 | `5900B2A5` | `20a75144e104ffcfb1948fb1005d56d9d369ac19` |
+| DW, headerless | 2,097,152 | `F2E41629` | `c41badf1c242111958646c869d9b073c3eed8f74` |
+| DW, headered | 2,097,664 | `EFA856C2` | `282c896fe74b770ad8377095220ab0b976655cfb` |
 
 Patch files (SHA-1):
 
 | File | SHA-1 |
 |---|---|
-| `dq1-2-fixed-patch-radmageirl-dq.bps` | `3b4a3b6c70cdea38ce2abb91de670ac62b206867` |
-| `dq1-2-fixed-patch-radmageirl-dq.ips` | `07fb657f384a000d1a4ec44512506730e3bb397c` |
-| `dq1-2-fixed-patch-radmageirl-dw.bps` | `54e376a4b0c5da3d9a4e3f08d860421aab96cc0c` |
-| `dq1-2-fixed-patch-radmageirl-dw.ips` | `e06f6806a66c17a81937aa6bb9ac8093ea49945e` |
-| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.bps` | `1cc7a60330f2693dc2f4043fecc521f1622d4d56` |
-| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.ips` | `07baeb5e57aac5c9b7c264605c5ae82685d00aef` |
-| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.bps` | `403b86377aa27c7984c5b7c671d05492c3b70fb5` |
-| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.ips` | `5f004979040fd0a01f5c27a724f683175697aa6e` |
+| `dq1-2-fixed-patch-radmageirl-dq.bps` | `816b9efb94f3da00c6d46ec69789371d7b82070e` |
+| `dq1-2-fixed-patch-radmageirl-dq.ips` | `61032239ef72d4bdf74909b7fd0922741cae41b9` |
+| `dq1-2-fixed-patch-radmageirl-dw.bps` | `90d09f334378a208dd470526ec06051ba0926ac0` |
+| `dq1-2-fixed-patch-radmageirl-dw.ips` | `c1570e10ef5e2c3f789a18c05d9d63706e2e2de7` |
+| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.bps` | `1836f9d5af21f193b5c0206a833c94dd5ebcc4a3` |
+| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.ips` | `386479f2b326d847f4f10e4e6157ef6149a07569` |
+| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.bps` | `c3eaf51dbfdb523a05d50b92977047a6105dd70e` |
+| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.ips` | `5fed4a89cd0380bc507ae81ec1853aa9592b92e0` |
 
 ---
 
@@ -437,10 +586,12 @@ mziab's fix, then checked again on the fixed build, in Mesen 2 running headless 
 scripted input. Names were set to the worst case where it matters: 8-letter hero and
 prince names for the Leaf scene and the swap, "Samantha" for the new-game name bug.
 The Dragonlord's offer was checked inside Dragon Quest I with both answers, using a
-test build that opens with that speech. The Princess's Love digit and the skipped
-victory speech were checked against the Japanese script, then shown on v2.0 and on the
-fixed build through test builds that start each message (the victory speech in both
-flavors). Beyond these targeted tests, I played both games through to the end on a
+test build that opens with that speech. The Princess's Love digit and the King's
+speech were checked against the Japanese script, then shown on v2.0 and on the fixed
+build through test builds that start each message (the King's speech in both flavors).
+(Corrected in v0.4.1: for the King's speech that check compared the branch with the
+Japanese script, but not what the line says, so it missed that RPGOne's line is a
+mistranslation.) Beyond these targeted tests, I played both games through to the end on a
 laptop running a current Snes9x, with no graphics problems and no freezes.
 
 For v0.2, the second prince was reproduced on RPGOne v2.0 and v0.1 from a controlled
@@ -483,6 +634,22 @@ field Item list, Status, Equip, the battle item list (in both columns), the shop
 messages that print them, with the items placed in the inventory directly.
 `tools/check_fixes.py` now runs 358 checks, and skipping all v0.4 fixes rebuilds v0.3.0
 byte for byte.
+
+For v0.4.1, the King's words on Continue and the old man with the Staff of Rain were
+reproduced on v0.4.0 and checked again on the fixed build in Mesen 2 in both flavors,
+the King by continuing real saved games and the old man with and without the Silver
+Harp. To find lines that run past the window, every conversation in both games was run
+in Mesen with test builds that take each branch in turn and log where every letter is
+drawn: 279 runs per flavor for Dragon Quest I and 478 for Dragon Quest II, with the hero
+named "mmmmmmmm" and, in Dragon Quest II, the Prince and the Princess given the widest
+names the game can give them. Shop and item keeper lines were run again with real item
+names. Each line found was shown in Mesen before and after the change, and so was every
+new or repointed message. Every repointed record was compared with the Japanese game's
+record, and the one new line with the Japanese script. `tools/check_fixes.py` now runs
+532 checks, including the width and row count of every changed line, and that each
+repointed record gets the message the Japanese game gives it; skipping all v0.4.1
+fixes rebuilds v0.4.0 byte for byte. A Dragon Quest II game saved on v0.4.0 continues on
+v0.4.1 with the same names and data, and so does a Dragon Quest I save.
 
 ---
 

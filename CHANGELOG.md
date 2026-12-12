@@ -1,5 +1,45 @@
 # Changelog
 
+## v0.4.1 (2026-12-11)
+
+Details are in the README under "Fixed in v0.4.1". Everything below was already in
+RPGOne v2.0 except the King's speech, which my v0.1 fix exposed.
+
+- Correction to an earlier note: the v0.1 "victory speech" fix misread the King's
+  encouragement as a victory speech (see the v0.1 entry below).
+- Dragon Quest I: when you continue a saved game, the King tells you how much experience
+  you need for the next level again, and his encouragement reads "You will surely slay
+  King Dragon and restore peace to the world!" ("the Dragonlord" in DW) instead of
+  saying that you already have.
+- Dragon Quest I: the old man with the Staff of Rain (Rain Cloud Staff in DQ) asks for the
+  Silver Harp the first time you talk to him, instead of ending the conversation after
+  "I want to test your strength."
+- Lines that ran past the right edge of the window, with part of the last letters drawn
+  on the next row, now fit. Dragon Quest I: the Kol villager's "...the face of the
+  hero...," (one comma removed), "It contains the Stones of Sunlight", "Are you a
+  descendant of Erdrick?" (DW), the inn's reply when you are short of gold, and eleven
+  lines that overflowed only with long hero names. Dragon Quest II: eight lines (DQ: seven)
+  that overflowed for everyone (in DW one of two closing ellipses removed) and 13 (DQ: 14)
+  that overflowed with long names. Both games: "<name> searched all around...". Line
+  breaks only; the words are unchanged.
+- Dragon Quest II: replies that started on the row of the previous words (Midenhall
+  Castle's gate when the hero is dead, two item gifts with a full bag, and in DQ three
+  more) now pause first, as their other branch does; Don Mahone's full-bag reply no
+  longer draws its last row over its first.
+- Dragon Quest II: in the grounds of Hargon's castle, the person who says "This is
+  Midenhall Castle." no longer starts the monsters' battle, the innkeeper greets you
+  ("Welcome to the Traveler's Inn...", a new line: RPGOne has none for it), and the
+  two monsters say "Ke ke ke ke! You good people had been fooled." before they attack.
+  RPGOne's records there pointed one message off.
+- Dragon Quest II: records that pointed at Japanese bytes or at other text now point at
+  RPGOne's own English for the same message: a record on the Rhone plateau, and the
+  staff roll's scenes of Hargon's room, the Rhone shrine, your castle's throne room and
+  Leftwyne. No one can be talked to during the staff roll, so those four are not
+  visible in play.
+- Dragon Quest II (DW): the man who says "...the one to kill Hargon..." asks about the
+  Golden Key again when you have it, without printing stray letters.
+- Dragon Quest I (DQ): "*: Have you obtained the flute?" no longer starts 14 pixels in.
+
 ## v0.4.0 (2026-11-11)
 
 Details are in the README under "Changed in v0.4".
@@ -80,6 +120,10 @@ screen fix v1.0, and these fixes:
 - Dragon Quest I (DQ flavor): the King offers to save at level 30.
 - Dragon Quest I (DQ flavor): no "4" before your name with the Princess's Love.
 - Dragon Quest I: the King's "You have finally slain King Dragon" speech is reachable
-  again.
+  again. (Corrected in v0.4.1: this was a misreading. The speech is the King's
+  encouragement when you continue a saved game, which RPGOne translated in the past
+  tense. Its branch follows the Japanese script, but I judged the line by RPGOne's
+  English instead of the Japanese, so from v0.1 to v0.4.0 the King congratulated you on
+  defeating King Dragon every time you continued a game.)
 - Dragon Quest I: the title screen returns to the attract sequence after about a minute,
   as in the Japanese game, instead of about 18 minutes.

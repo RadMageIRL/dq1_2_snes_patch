@@ -1,4 +1,4 @@
-"""Static regression checks for the fixes in tools/build.py (v0.4 stage 1, v0.3 and the v0.2 baseline).
+"""Static regression checks for the fixes in tools/build.py (v0.4.1, v0.4, v0.3 and the v0.2 baseline).
 
 Needs the same inputs as build.py (original JP ROM, RPGOne v2.0 IPS, mziab BPS) and nothing else:
 no emulator. Exit code 1 on any failure.
@@ -989,6 +989,381 @@ def check_item_names(jp, v04s1, v04, fl):
        'the references of the changed items' % (fl, len(diff)))
 
 
+# ----------------------------------------------------------------- v0.4.1
+V04_CRC = {'dq': 0x1EA20599, 'dw': 0x46BD3728}      # the v0.4.0 release
+
+
+def w16(d, o):
+    return d[o] | d[o + 1] << 8
+
+
+def path(d, start, flags=(), bank=0x01):
+    """One run of a bank-$01 script with the given story flags set (all others clear, item checks fail).
+
+    Unlike walk(), a D8 03 restart drops the F1 call stack, as the engine does (a call whose string
+    restarts the message never returns: Mesen, docs/V041_INVESTIGATION.md). Level branches and yes/no
+    take their first target. Returns tokens ('call', t), ('restart', t), ('text', a), ('end',), ('far',),
+    ('loop',)."""
+    out, stack, a, seen, intext = [], (), start, set(), False
+    for _ in range(4000):
+        o = off(bank if not stack else 0x01, a)
+        x = d[o]
+        if x < 0xD8 or x in LAYOUT or x in (0xF0, 0xF4):
+            if not intext and (x < 0xD8 or x in LAYOUT):
+                out.append(('text', a))
+            intext = intext or x < 0xD8 or x in LAYOUT
+            a += 1
+            continue
+        intext = False
+        if x == 0xFF:
+            if stack:
+                a, stack = stack[-1], stack[:-1]
+                continue
+            out.append(('end',))
+            return out
+        if (a, stack) in seen:
+            out.append(('loop',))
+            return out
+        seen.add((a, stack))
+        if x == 0xD8:
+            cmd, n = d[o + 1], d[o + 2]
+            ps = [w16(d, o + 3 + 2 * i) for i in range(n)]
+            if cmd == 0x03:
+                out.append(('restart', ps[0]))
+                a, stack = ps[0], ()
+                continue
+            if cmd == 0x3C:
+                out.append(('far',))
+                return out
+            if cmd in (0x0A, 0x0D):
+                a = ps[0]
+                continue
+            a += 3 + 2 * n
+            continue
+        if x in (0xEA, 0xFB):
+            t = w16(d, o + 3)
+            a = t if ((d[o + 1] in flags) == (x == 0xFB)) else a + 5
+            continue
+        if x == 0xEB:                                # item check: not carried
+            a += 4
+            continue
+        if x == 0xF1 and w16(d, o + 1) >= 0x8000:
+            out.append(('call', w16(d, o + 1)))
+            stack, a = stack + (a + 3,), w16(d, o + 1)
+            continue
+        if x == 0xFC:
+            a = w16(d, o + 1)
+            continue
+        a += LEN.get(x, 1)
+    out.append(('loop',))
+    return out
+
+
+def calls(p):
+    return [t for k, *t in p if k == 'call' for t in t]
+
+
+def check_king_continue(jp, rom, fl):
+    k = build.KING[fl]
+    # JP: normal talk $878F = F1 <greeting>, D8 0A -> $87CA = F1 <EXP line>; Continue $8AC1
+    jg, je = w16(jp, off(1, 0x878F) + 1), w16(jp, off(1, 0x87CA) + 1)
+    jcalls = calls(path(jp, 0x8AC1))
+    # English: the normal talk ($B819 DW / $B80B DQ) gives the same two strings
+    n = 0xB80B if fl == 'dq' else 0xB819
+    eg = w16(rom, off(1, n) + 1)
+    lvl = off(1, n + 3)
+    assert rom[lvl:lvl + 3] == b'\xd8\x0a\x02', fl
+    ee = w16(rom, off(1, w16(rom, lvl + 3)) + 1)
+    entry = 0xBD10 if fl == 'dq' else 0xBD20
+    p = path(rom, entry)
+    ecalls = calls(p)
+    ok(jcalls == [jg, je] and ecalls == [eg, ee],
+       '%s: Continue greeting calls greeting then EXP line, as JP (JP %s, English %s; greeting %04X, EXP %04X)'
+       % (fl, ' '.join('%04X' % t for t in jcalls), ' '.join('%04X' % t for t in ecalls), eg, ee))
+    sp = k['speech'] + 3
+    ok(('text', sp) in p and ('text', k['load_lvl'] + 3) in p and p[-1] == ('end',),
+       '%s: Continue greeting shows the encouragement ($%04X), the level talk ($%04X), then ends' % (fl, sp, k['load_lvl']))
+    s = bytes(rom[off(1, sp + 7):off(1, sp + 7) + 200])
+    txt = s[:s.index(b'\xd8\x0a')]
+    want = (build.ktext('You will surely/ slay %s/ and restore peace/ to the world!' % k['dl']) + b'\xf0'
+            + bytes.fromhex(build.KING_LABEL) + build.ktext('Everyone is waiting/ for that day.') + b'\xf0')
+    ok(txt == want, '%s: encouragement reads "You will surely slay %s and restore peace..." (approved)' % (fl, k['dl']))
+
+
+def check_old_man(jp, rom, fl):
+    m = build.OLDMAN[fl]
+    jfirst, jsecond = path(jp, 0xB194), path(jp, 0xB194, {0x48})
+    first, second = path(rom, 0xACF0), path(rom, 0xACF0, {0x48})
+    # JP: the first talk shows the introduction ($B346), then the harp request ($B3C9); the second only the request
+    ok(('call', 0xB346) in jfirst and ('restart', 0xB3C9) in jfirst and jfirst[-1] == ('end',)
+       and ('restart', 0xB3C9) in jsecond and ('call', 0xB346) not in jsecond, '%s: JP old man reference paths' % fl)
+    ok(('call', 0xAFF2) in first and ('text', m['test']) in first and ('text', m['harp']) in first
+       and first[-1] == ('end',),
+       '%s: old man, first talk: introduction, "test your strength" ($%04X), then the harp request ($%04X)'
+       % (fl, m['test'], m['harp']))
+    ok(('text', m['harp']) in second and ('call', 0xAFF2) not in second and second[-1] == ('end',),
+       '%s: old man, second talk: the harp request only (unchanged)' % fl)
+
+
+def check_v041_footprint(v04, v041, fl):
+    k, m = build.KING[fl], build.OLDMAN[fl]
+    allowed = {off(1, k['load_lvl'] + 1), off(1, k['load_lvl'] + 2), off(1, m['split'] + 3), off(1, m['split'] + 4)}
+    allowed |= set(range(off(1, k['speech'] + 10), off(1, k['load_lvl'])))
+    allowed |= set(range(off(1, build.OLDMAN_STUB), off(1, build.OLDMAN_STUB + 9)))
+    ka = 0xB2CD if fl == 'dq' else 0xB30A                       # Kol comma: from the comma to the message end
+    allowed |= set(range(off(0x32, ka), v04.index(b'\xff', off(0x32, ka)) + 2))
+    allowed |= {off(0x2B, 0xADE7), off(0x2B, 0xADE8)} | set(range(off(0x2B, build.INN_STUB), off(0x2B, build.INN_STUB + 4)))
+    for fid, flv, bank, at, old, new, tail, stub in build.LINE_FIT:
+        if flv != fl:
+            continue
+        n = len(build.ltext(old)) + (len(bytes.fromhex(tail)) if tail else 0)
+        allowed |= set(range(off(bank, at), off(bank, at) + n))
+        if stub:
+            allowed |= set(range(off(bank, stub), off(bank, stub) + len(build.ltext(new)) - len(build.ltext(old)) + 6))
+    for flv, kind, bank, at, data in build.REPLY_ROWS:
+        if flv != fl:
+            continue
+        old = bytes.fromhex(data[0])
+        allowed |= set(range(off(bank, at), off(bank, at) + len(old)))
+        if kind == 'stub':
+            allowed |= set(range(off(bank, data[1]), off(bank, data[1]) + 4))
+        if kind == 'reword':
+            allowed |= set(range(off(bank, data[2]), off(bank, data[2]) + len(bytes.fromhex(data[1])) + 3))
+    recs = [(m, i) for m, i, *_ in build.TWIN_TEXT + build.THRONE_TEXT] + [(0xA9, 13)]
+    recs += [(0x93, i) for i, *_ in build.GROUNDS] + [(0x93, build.GROUNDS_INN[0])]
+    for m, i in recs:
+        allowed |= set(range(off(0x1C, build.npc_ptr(v04, m, i)), off(0x1C, build.npc_ptr(v04, m, i)) + 3))
+    inn = off(0x34, build.GROUNDS_INN_AT)
+    allowed |= set(range(inn, inn + len(build.ltext(build.GROUNDS_INN_TEXT))))
+    if fl == 'dw':
+        allowed |= set(range(off(0x34, 0x9F7F), off(0x34, 0x9F82))) | set(range(off(0x34, build.GOLD_KEY_STUB),
+                                                                              off(0x34, build.GOLD_KEY_STUB) + 10))
+    else:
+        allowed |= set(range(off(0x32, 0xBDF5), off(0x32, 0xBDF8))) | set(range(off(0x32, 0xFD40), off(0x32, 0xFD44)))
+    diff = [i for i in range(len(v04)) if v04[i] != v041[i]]
+    ok(diff and set(diff) <= allowed, '%s: %d changed bytes, only the v0.4.1 sites: King, old man (stub $01:%04X), Kol '
+       'comma, inn stub ($2B:%04X), %d re-wrapped lines, %d DQ2 reply rows and their stubs, %d NPC records, the '
+       'castle grounds inn line ($34:%04X), %s' % (fl, len(diff),
+       build.OLDMAN_STUB, build.INN_STUB, sum(1 for e in build.LINE_FIT if e[1] == fl),
+       sum(1 for e in build.REPLY_ROWS if e[0] == fl), len(recs), build.GROUNDS_INN_AT,
+       'the Golden Key test and its stub' if fl == 'dw' else 'the DQ1 flute stub'))
+
+
+NAMEW = 88                                    # the widest hero name: 8 x 'm' or 'w' (11 px)
+
+
+def rows(rom, bank, at, n):
+    """Rendered rows of n text bytes from bank:at, FC detours followed: [width, ...]. The first row also counts what is
+    already drawn on it before bank:at (back to its FD or FE). Calibrated in Mesen (runs/v041_stage1): the glyph routine
+    advances the pixel cursor $CB by the width table $30:8100; a row holds 209 px; a row after FE starts 4 px in;
+    F4 = the hero's name (NAMEW)."""
+    fw = rom[off(0x30, 0x8100):off(0x30, 0x8100) + 256]
+    def tok(a):
+        """(length, width) of the code or glyph at bank:a; names (F4, F1 to WRAM, F5) are NAMEW wide."""
+        c = rom[off(bank, a)]
+        if c == 0xF4: return 1, NAMEW
+        if c == 0xF1: return 3, (NAMEW if w16(rom, off(bank, a) + 1) < 0x8000 else 0)
+        if c == 0xF5: return 2, NAMEW
+        if c == 0xD8: return 3 + 2 * rom[off(bank, a) + 2], 0
+        if c >= 0xD8: return LEN.get(c, 1), 0
+        return 1, fw[c]
+    b = at - 1                                   # what precedes on the same row
+    while rom[off(bank, b)] not in (0xFD, 0xFE, 0xF0, 0xFF):
+        b -= 1
+    x, q = 0, b + 1
+    while q < at:
+        ln, wd = tok(q); x += wd; q += ln
+    cont = rom[off(bank, b)] == 0xFE
+    out, a, k = [], at, 0
+    while k < n:
+        c = rom[off(bank, a)]
+        if c == 0xFC:
+            a = w16(rom, off(bank, a) + 1)
+            continue
+        if c == 0xFE:
+            out.append(x + (4 if cont else 0)); x, cont = 0, True; a += 1; k += 1
+            continue
+        ln, wd = tok(a); x += wd; a += ln; k += ln
+    out.append(x + (4 if cont else 0))
+    return out
+
+
+def check_line_fit(jp, rom, fl):
+    # each re-wrapped line reads back as the new text (FC detours followed) and every row fits with the widest name
+    for fid, flv, bank, at, old, new, tail, stub in build.LINE_FIT:
+        if flv != fl:
+            continue
+        want = build.ltext(new)
+        raw = rom[off(bank, at):off(bank, at) + len(want)]
+        got, a = bytearray(), at
+        while raw != want and len(got) < len(want):     # not in place as a whole: follow the stub (reword)
+            c = rom[off(bank, a)]
+            if c == 0xFC:
+                a = w16(rom, off(bank, a) + 1)
+                continue
+            got.append(c); a += 1
+        widths = rows(rom, bank, at, len(want))
+        ok((raw == want or bytes(got) == want) and max(widths) <= 209,
+           '%s: %s %02X:%04X reads "%s"; widest row %d px with an %d-px name' % (fl, fid, bank, at, new.replace('/', ' | '),
+                                                                              max(widths), NAMEW))
+    # Kol: no comma after "hero..."; inn: the not-enough-gold reply starts on its own row
+    ka = 0xB2CD if fl == 'dq' else 0xB30A
+    ok(rom[off(0x32, ka) - 1] == 0x60 and rom[off(0x32, ka)] == 0xF0,
+       '%s: Kol "looks upon the face of the hero..." ends with the ellipsis, no comma ($32:%04X)' % (fl, ka))
+    t = w16(rom, off(0x2B, 0xADE7))
+    ok(t == build.INN_STUB and rom[off(0x2B, t)] == 0xFE and w16(rom, off(0x2B, t) + 2) == 0xADEE,
+       '%s: inn, not enough gold: D8 15 -> $2B:%04X = FE, then the reply $2B:ADEE on a new row' % (fl, t))
+    # DQ2 replies that started on the previous text's row: each now waits (F0) first
+    for flv, kind, bank, at, data in build.REPLY_ROWS:
+        if flv != fl:
+            continue
+        o_ = off(bank, at)
+        if kind == 'swap':
+            good = rom[o_] == 0xF0 and rom[o_ + 1] == bytes.fromhex(data[0])[0]
+            how = 'F0 before the test'
+        elif kind == 'stub':
+            p = 3 if rom[o_] == 0xD8 else 2
+            st = w16(rom, o_ + p)
+            good = st == data[1] and rom[off(bank, st)] == 0xF0 and rom[off(bank, st) + 1] == 0xFC
+            how = 'target -> $%02X:%04X = F0, FC $%04X' % (bank, st, w16(rom, off(bank, st) + 2))
+        else:
+            got, a = bytearray(), at
+            while len(got) < len(bytes.fromhex(data[1])):
+                c = rom[off(bank, a)]
+                if c == 0xFC:
+                    a = w16(rom, off(bank, a) + 1); continue
+                got.append(c); a += 1
+            good = bytes(got) == bytes.fromhex(data[1])
+            how = 'F0 inserted'
+        ok(good, '%s: DQ2 reply row %02X:%04X: %s' % (fl, bank, at, how))
+
+
+def pages(rom, bank, a, seen=None):
+    """Windows of the message at bank:a, following FC and the targets of E9/FB/EB tests and D8 03 gotos: a list of
+    (start, [row widths]). A window starts at the message start and after each F0 or D8 03; NAMEW-wide names."""
+    seen = set() if seen is None else seen
+    fw = rom[off(0x30, 0x8100):off(0x30, 0x8100) + 256]
+    out, todo = [], [a]
+    while todo:
+        a = todo.pop()
+        if a in seen:
+            continue
+        seen.add(a)
+        start, rws, x, cont = a, [], 0, False
+        while True:
+            c = rom[off(bank, a)]
+            if c in (0xFF, 0xF0) or (c == 0xD8 and rom[off(bank, a) + 1] == 0x03):
+                rws.append(x + (4 if cont else 0)); out.append((start, rws))
+                if c == 0xFF:
+                    break
+                if c == 0xF0:
+                    a += 1
+                else:
+                    todo.append(w16(rom, off(bank, a) + 3)); break
+                start, rws, x, cont = a, [], 0, False
+                continue
+            if c == 0xFC:
+                a = w16(rom, off(bank, a) + 1); continue
+            if c == 0xFE:
+                rws.append(x + (4 if cont else 0)); x, cont = 0, True; a += 1; continue
+            if c in (0xE9, 0xE8):
+                todo.append(w16(rom, off(bank, a) + 4)); a += 6; continue
+            if c in (0xFB, 0xEA):
+                todo.append(w16(rom, off(bank, a) + 3)); a += 5; continue
+            if c == 0xEB:
+                todo.append(w16(rom, off(bank, a) + 2)); a += 4; continue
+            if c in (0xF4,):
+                x += NAMEW; a += 1; continue
+            if c == 0xF5:
+                x += NAMEW; a += 2; continue
+            if c == 0xF1:
+                x += NAMEW if w16(rom, off(bank, a) + 1) < 0x8000 else 0; a += 3; continue
+            if c == 0xD8:
+                a += 3 + 2 * rom[off(bank, a) + 2]; continue
+            if c >= 0xD8 or c in (0xFD, 0x8B):
+                a += LEN.get(c, 1); continue
+            x += fw[c]; a += 1
+    return out
+
+
+def skeleton(rom, bank, a, end):
+    """The control-code skeleton of bank:a..end (E9/FB/EB tests with their memory/flag/item operand, F5 names, D8
+    commands), for comparing a translation with the JP message."""
+    out = []
+    while a < end:
+        c = rom[off(bank, a)]
+        if c in (0xE9, 0xE8): out.append(bytes(rom[off(bank, a):off(bank, a) + 4]).hex()); a += 6
+        elif c in (0xFB, 0xEA): out.append(bytes(rom[off(bank, a):off(bank, a) + 3]).hex()); a += 5
+        elif c == 0xEB: out.append(bytes(rom[off(bank, a):off(bank, a) + 2]).hex()); a += 4
+        elif c == 0xF5: out.append(bytes(rom[off(bank, a):off(bank, a) + 2]).hex()); a += 2
+        elif c == 0xD8:
+            n = 3 + 2 * rom[off(bank, a) + 2]
+            if rom[off(bank, a) + 1] != 0x03: out.append(bytes(rom[off(bank, a):off(bank, a) + 2]).hex())
+            a += n
+        else: a += 1
+    return out
+
+
+def check_v041_records(jp, rom, fl):
+    # DQ2 NPC records RPGOne left on Japanese text (or on the wrong message)
+    for m, i, jpp, dw, dq in build.TWIN_TEXT:
+        p, t = build.npc_ptr(rom, m, i), dw if fl == 'dw' else dq
+        got = int.from_bytes(rom[off(0x1C, p):off(0x1C, p) + 3], 'little')
+        ok(got == t and int.from_bytes(jp[off(0x1C, p):off(0x1C, p) + 3], 'little') == jpp
+           and rom[off(t >> 16, t & 0xFFFF)] in (0xFD, 0xFB),
+           '%s: map %02X record %d -> $%06X (RPGOne\'s English for JP $%06X, as on the base map), was JP text'
+           % (fl, m, i, got, jpp))
+    # map $B9 (the false throne room in the DQ2 ending tour): the same pointers as map $90's records for the same JP
+    # messages; map $A9 record 13: the same pointer as map $28 record 18 (the Leftwyne man, JP $14:9356)
+    def ptr(r, m, i):
+        p = build.npc_ptr(r, m, i)
+        return int.from_bytes(r[off(0x1C, p):off(0x1C, p) + 3], 'little')
+    for m, i, jpp, dw, dq in build.THRONE_TEXT:
+        t = dw if fl == 'dw' else dq
+        ok(ptr(rom, m, i) == t == ptr(rom, 0x90, i) and ptr(jp, m, i) == jpp == ptr(jp, 0x90, i),
+           '%s: map B9 record %d -> $%06X = map 90 record %d (RPGOne\'s English for JP $%06X), was JP text' % (fl, i, t, i, jpp))
+    old, new = build.LEFTWYNE[fl]
+    ok(ptr(rom, 0xA9, 13) == new == ptr(rom, 0x28, 18) and ptr(jp, 0xA9, 13) == 0x149356 == ptr(jp, 0x28, 18)
+       and rom[off(0x14, new & 0xFFFF)] == 0xD8,
+       '%s: map A9 record 13 -> $%06X = map 28 record 18 (the Leftwyne man, JP $14:9356), was $%06X' % (fl, new, old))
+    # map $93 (Hargon's castle grounds): records 0, 5, 6 where JP points, record 1 the new inn line
+    reveal = (0x33C100 if fl == 'dw' else 0x33C0DA)
+    ok(ptr(rom, 0x93, 0) == ptr(rom, 0x92, 0) and ptr(jp, 0x93, 0) == ptr(jp, 0x92, 0) == 0x0FEC90,
+       '%s: map 93 record 0 -> $%06X "This is %s Castle." (= map 92 record 0, JP $0F:EC90), no battle'
+       % (fl, ptr(rom, 0x93, 0), 'Midenhall' if fl == 'dw' else 'Laurasia'))
+    ke = build.ltext("{fd}{5f}{8b}Ke ke ke ke!")
+    for i in (5, 6):
+        t = ptr(rom, 0x93, i)
+        ok(t == reveal and bytes(rom[off(0x33, t & 0xFFFF):off(0x33, t & 0xFFFF) + len(ke)]) == ke
+           and ptr(jp, 0x93, i) == 0x0FECA3 and skeleton(rom, 0x33, t & 0xFFFF, (t & 0xFFFF) + 0x9F)[:2] == ['d834', 'd806'],
+           '%s: map 93 record %d -> $%06X, "Ke ke ke ke! You good people had been fooled." then the battle (JP $0F:ECA3)'
+           % (fl, i, t))
+    inn = build.ltext(build.GROUNDS_INN_TEXT)
+    ia = build.GROUNDS_INN_AT
+    ok(ptr(rom, 0x93, 1) == 0x340000 | ia and ptr(jp, 0x93, 1) == 0x0FEC7D
+       and bytes(rom[off(0x34, ia):off(0x34, ia) + len(inn)]) == inn,
+       '%s: map 93 record 1 -> $34:%04X "Welcome to the Traveler\'s Inn..." (JP $0F:EC7D)' % (fl, ia))
+    wins = pages(rom, 0x34, ia)
+    ok(len(wins) == 1 and len(wins[0][1]) == 1 and max(wins[0][1]) <= 209,
+       '%s: map 93 inn line: one window, one row, %d px' % (fl, max(wins[0][1])))
+    for i in range(7):                      # every map $93 record 0-6 now points at a message start
+        t = ptr(rom, 0x93, i)
+        ok(t == 0x340000 | ia or rom[off(t >> 16, t & 0xFFFF) - 1] == 0xFF,
+           '%s: map 93 record %d -> $%06X, a message start' % (fl, i, t))
+    if fl == 'dw':
+        s_ = build.GOLD_KEY_STUB
+        ok(rom[off(0x34, 0x9F7F)] == 0xFC and w16(rom, off(0x34, 0x9F80)) == s_
+           and bytes(rom[off(0x34, s_):off(0x34, s_) + 4]) == bytes.fromhex('60eb55') + bytes([(s_ + 6) & 0xFF])
+           and rom[off(0x34, s_ + 5)] == 0xFF and rom[off(0x34, s_ + 6)] == 0xF0 and w16(rom, off(0x34, s_ + 8)) == 0x9F84
+           and rom[off(0x34, 0x9F84)] == 0xFD and jp[off(0x14, 0xD1F1)] == 0xEB and jp[off(0x14, 0xD1F2)] == 0x55,
+           'dw: "...the one to kill Hargon~" then EB 55 (Golden Key, as JP $14:D1F1 and DQ): held -> wait, '
+           '"By the way~ Is that the Golden Key?" ($34:9F84); stub $34:%04X' % s_)
+    else:
+        ok(rom[off(0x32, 0xBDF5)] == 0xFC and w16(rom, off(0x32, 0xBDF6)) == 0xFD40
+           and bytes(rom[off(0x32, 0xFD40):off(0x32, 0xFD44)]) == bytes.fromhex('f0fcf8bd') and rom[off(0x32, 0xBDF8)] == 0xFD,
+           'dq: DQ1 "...the Fairy Flute from my son." F0, then "*: Have you obtained the flute?" without F8 BD (stub $32:FD40)')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--jp', default=build.JP)
@@ -996,17 +1371,21 @@ def main():
     ap.add_argument('--mziab', default=os.path.join(build.ROOT, 'work', 'dq12fix_%s.bps'))
     a = ap.parse_args()
     jp = build.load_jp(a.jp)
-    v02ids = {fid for fid, _ in build.FIXES} - set(build.V03) - set(build.V04)
-    roms, v04s = {}, {}
+    allids = {fid for fid, _ in build.FIXES}
+    v02ids = allids - set(build.V03) - set(build.V04) - set(build.V041)
+    roms, v04s, v041s = {}, {}, {}
     for fl in ('dq', 'dw'):
         print('== %s' % fl)
         base = build.third_party_base(jp, fl, a.rpgone % fl.upper(), a.mziab % fl)
         v02 = apply(base, fl, v02ids)
         ok(zlib.crc32(v02) == V02_CRC[fl], '%s: v0.3 fixes skipped -> v0.2 (CRC32 %08X)' % (fl, zlib.crc32(v02)))
-        v03 = apply(base, fl, {fid for fid, _ in build.FIXES} - set(build.V04))
+        v03 = apply(base, fl, allids - set(build.V04) - set(build.V041))
         ok(zlib.crc32(v03) == V03_CRC[fl], '%s: v0.4 fixes skipped -> v0.3.0 (CRC32 %08X)' % (fl, zlib.crc32(v03)))
-        v04s[fl] = (apply(base, fl, {fid for fid, _ in build.FIXES} - set(build.V04_STAGE2)),
-                    apply(base, fl, {fid for fid, _ in build.FIXES}))
+        v04s[fl] = (apply(base, fl, allids - set(build.V04_STAGE2) - set(build.V041)),
+                    apply(base, fl, allids - set(build.V041)))
+        ok(zlib.crc32(v04s[fl][1]) == V04_CRC[fl],
+           '%s: v0.4.1 fixes skipped -> v0.4.0 (CRC32 %08X)' % (fl, zlib.crc32(v04s[fl][1])))
+        v041s[fl] = apply(base, fl, allids)
         roms[fl] = (base, v02, v03)
         check_footprint(v02, v03, base, fl)
         check_orb(jp, v03, fl)
@@ -1049,6 +1428,25 @@ def main():
         check_companion(jp, roms[fl][2], s1, fl)
         print('== %s v0.4 stage 2 (v0.4 build CRC32 %08X)' % (fl, zlib.crc32(full)))
         check_item_names(jp, s1, full, fl)
+    for fl in ('dq', 'dw'):
+        print('== %s v0.4.1 (build CRC32 %08X)' % (fl, zlib.crc32(v041s[fl])))
+        check_v041_footprint(v04s[fl][1], v041s[fl], fl)
+        check_king_continue(jp, v041s[fl], fl)
+        check_old_man(jp, v041s[fl], fl)
+        check_line_fit(jp, v041s[fl], fl)
+        check_v041_records(jp, v041s[fl], fl)
+    print('== the v0.4.1 checks on v0.4.0 (expected to fail)')
+    for fl in ('dq', 'dw'):
+        n0 = len(fails)
+        check_king_continue(jp, v04s[fl][1], fl)
+        check_old_man(jp, v04s[fl][1], fl)
+        check_line_fit(jp, v04s[fl][1], fl)
+        check_v041_records(jp, v04s[fl][1], fl)
+        print('   %s v0.4.0: %d check(s) fail, as expected' % (fl, len(fails) - n0))
+        if len(fails) - n0 < 3:
+            ok(False, '%s: v0.4.1 negative control on v0.4.0 failed too few checks' % fl)
+        else:
+            del fails[n0:]
     print('== the v0.4 checks on v0.3.0 (expected to fail)')
     for fl in ('dq', 'dw'):
         n0 = len(fails)
