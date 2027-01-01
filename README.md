@@ -31,8 +31,10 @@ rest of its script, and a few broken lines rebuilt from RPGOne's own wording. In
 the companions' names and three item names in the DQ flavor. In v0.4.1: the King's
 encouragement when you continue a Dragon Quest I game, worded as the Japanese line means
 it, one new line for an innkeeper RPGOne left untranslated, and a comma and an ellipsis
-removed where a line ran past the window. Everything else I changed is code, pointers,
-control bytes, line breaks, or which name a line prints.
+removed where a line ran past the window. In v0.4.2: the Dragon Quest I King's warning
+before you stop without recording, restored from the Japanese, and one short line of my
+own that is in neither script, "You may now turn off the power." Everything else I
+changed is code, pointers, control bytes, line breaks, or which name a line prints.
 
 ---
 
@@ -507,10 +509,95 @@ mistake (the King, from v0.1); everything else was already in RPGOne v2.0.
   14 pixels in because of two stray bytes before it that print as blanks. They are
   skipped now; DW never had them.
 
+### Changed in v0.4.2
+
+A player reported on GitHub that the game freezes when you tell the Dragon Quest I King
+that you want to stop. That is not a freeze (see
+[below](#when-you-stop-playing-reset-or-turn-off-the-power)), but comparing the
+conversation with the Japanese script turned up a lost warning and two answers that lead
+to the wrong place. Both flavors, and all of it was already in RPGOne v2.0.
+
+**Original behavior, not changed: the game stops after the farewell (both games)**
+
+- After the last farewell the game goes dark and waits for a reset. The Japanese game,
+  RPGOne v2.0 and every version of this patch run the same code there. I left it alone.
+
+**Translation restored: the King's warning (Dragon Quest I)**
+
+- **What you see.** If you do not record your journey and then say that you want to stop,
+  the King asks "Would you like to record the events of your journey before returning?"
+- **Why.** In the Japanese script he warns you instead: the record of your journey will go
+  back to where you last wrote it down, is that all right? Yes says goodbye, and No takes
+  you to the list of scrolls. RPGOne has a second offer to record there, with the two
+  answers swapped to match, so nobody tells you that you are about to lose your progress.
+  Their Dragon Quest II script has the warning.
+- **What I changed.** He now says "Your journey resumes where you last recorded it. Is that
+  all right?", close to the words RPGOne uses for the same line in Dragon Quest II, and the
+  answers lead where the Japanese ones do. Note that **Yes now means stop** and No means
+  record after all; before this version it was the other way around.
+
+![Before and after: in RPGOne v2.0 the King asks "Would you like to record the events of your journey before returning?"; with this patch he says "Your journey resumes where you last recorded it. Is that all right?"](screenshots/king-warning.png)
+
+**Script corrected: answering No to the King (Dragon Quest II)**
+
+- **What you see.** Two of the King's questions take No the wrong way. If you choose a
+  scroll that holds another hero's journey, he asks "Is it okay to erase scroll <name>?"
+  And if you are about to stop without recording, he says that you will return to where you
+  last recorded your journey, "Okay?" Answer No to either one, and he says "So you don't
+  want to record it..." and asks whether you want to go on without a break.
+- **Why.** Both No answers (`$14:87B3` and `$14:8926`) point at the wrong line. In the
+  Japanese script they lead to the list of scrolls, so that you can choose another one, or
+  record after all. RPGOne's own copies of this conversation for the priests and the
+  Descendant's Orb have it right.
+- **What I changed.** Those two addresses, so No leads to the list of scrolls. No text
+  changes, and Yes does what it did before. Answering No never wrote over a scroll, in any
+  version.
+
+**Added by this patch, not a translation: "You may now turn off the power." (both games)**
+
+- **What you see.** A last row under the farewell, at all six places where the game stops:
+  the King in Dragon Quest I, and in Dragon Quest II the King (two versions of his
+  farewell), the priests (two) and the Descendant's Orb.
+- **Why.** Neither the Japanese game nor RPGOne says that you may switch off now, which
+  was obvious in 1993 and is not today. The NES *Dragon Warrior* had such a line in the
+  same place.
+- **What I changed.** Only that row is new. The farewells keep RPGOne's words; the Dragon
+  Quest I King's filled all four rows, so his line breaks moved to make room. The game
+  stops exactly as before. If you would rather not have the line, rebuild with
+  `--skip quit_power_off_line`.
+
+![Before and after the farewell: in RPGOne v2.0 the dark screen ends with "I shall await your return, Rad!"; with this patch a last row says "You may now turn off the power."](screenshots/farewell.png)
+
+---
+
+## When you stop playing: reset or turn off the power
+
+In both games, the people who record your journey ask whether you want to continue. If you
+say no, they say goodbye, the screen goes dark, and their last words stay up while the
+music plays. **This is not a freeze, and nothing is wrong with your game or emulator.** It
+is how the original game ends a session: it waits there for good and ignores the
+controller. Reset the console or turn it off, or reset or close the game in an emulator.
+
+- If you recorded your journey, it is saved. Choose Continue next time.
+- If you did not, your last record is still there, unchanged, and Continue takes you back
+  to it.
+- An emulator keeps the record in a file that it writes itself, and some only write it
+  when you leave the game or open their menu. Do that before you switch the machine off.
+
+Since v0.4.2 the last row of the farewell says "You may now turn off the power."
+
 ---
 
 ## Known issues this patch does not fix
 
+- **Another hero's scroll can be written over without a question (both games).** When you
+  record on a scroll that holds another hero's journey, the game asks "Is it okay to erase
+  scroll <name>?" first. But it compares only the first five letters of the two names. If
+  those are the same, as in "Marianne" and "Mariana", it takes them for the same hero and
+  writes over the scroll without asking. This is the Japanese game's own code, where a
+  name has at most four letters; RPGOne's translation allows eight. Every version of this
+  patch has it. If two of your heroes' names begin alike, check the scroll before you
+  choose it. A fix is planned for v0.4.3.
 - **The Sea Cave in Dragon Quest II.** A review reports distorted map graphics in the
   lava areas. I could not reproduce it. In Mesen 2, battles in all three lava rooms
   leave video memory and palettes exactly as the Japanese game does, and every graphics
@@ -558,23 +645,23 @@ Patched ROM:
 
 | | Size | CRC32 | SHA-1 |
 |---|---|---|---|
-| DQ, headerless | 2,097,152 | `444CF24E` | `1ee7973191982b1291f92754007d948cbe2b45e4` |
-| DQ, headered | 2,097,664 | `5900B2A5` | `20a75144e104ffcfb1948fb1005d56d9d369ac19` |
-| DW, headerless | 2,097,152 | `F2E41629` | `c41badf1c242111958646c869d9b073c3eed8f74` |
-| DW, headered | 2,097,664 | `EFA856C2` | `282c896fe74b770ad8377095220ab0b976655cfb` |
+| DQ, headerless | 2,097,152 | `364DFDB0` | `c3c4326e36d910f8efa9b89ddf26f484fecbfcc4` |
+| DQ, headered | 2,097,664 | `2B01BD5B` | `7d16cd3900d5b8a1159f79ed5c4f642d95a3eb54` |
+| DW, headerless | 2,097,152 | `87E4A43B` | `d0624f9437bb25b523fa3bda5c2122906ae9ffd3` |
+| DW, headered | 2,097,664 | `9AA8E4D0` | `5705a2a90c705ca44ce5c21ddf4195937cb91c34` |
 
 Patch files (SHA-1):
 
 | File | SHA-1 |
 |---|---|
-| `dq1-2-fixed-patch-radmageirl-dq.bps` | `816b9efb94f3da00c6d46ec69789371d7b82070e` |
-| `dq1-2-fixed-patch-radmageirl-dq.ips` | `61032239ef72d4bdf74909b7fd0922741cae41b9` |
-| `dq1-2-fixed-patch-radmageirl-dw.bps` | `90d09f334378a208dd470526ec06051ba0926ac0` |
-| `dq1-2-fixed-patch-radmageirl-dw.ips` | `c1570e10ef5e2c3f789a18c05d9d63706e2e2de7` |
-| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.bps` | `1836f9d5af21f193b5c0206a833c94dd5ebcc4a3` |
-| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.ips` | `386479f2b326d847f4f10e4e6157ef6149a07569` |
-| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.bps` | `c3eaf51dbfdb523a05d50b92977047a6105dd70e` |
-| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.ips` | `5fed4a89cd0380bc507ae81ec1853aa9592b92e0` |
+| `dq1-2-fixed-patch-radmageirl-dq.bps` | `b56eceeb94f43dfc931720404168b18e81fbad88` |
+| `dq1-2-fixed-patch-radmageirl-dq.ips` | `07bed20ca45efbf5fa492c66568f58942e9443f7` |
+| `dq1-2-fixed-patch-radmageirl-dw.bps` | `2dcf4001b41c0b8f40ea8f25366ae12372b6757d` |
+| `dq1-2-fixed-patch-radmageirl-dw.ips` | `ce11d2e77855c0e3a5e1424f5a04abfdd369fc8b` |
+| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.bps` | `7f79a92c2c89fed7204317c961e6fb9b7bd6dbe5` |
+| `headered/dq1-2-fixed-patch-radmageirl-dq-headered.ips` | `e3ae4f1c9139c263d5035e2fda37052fda7ff545` |
+| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.bps` | `aafbc841307982808344148db4b7454bd5a9eb94` |
+| `headered/dq1-2-fixed-patch-radmageirl-dw-headered.ips` | `1b7bdaf02000f8e832e006ebd245648a5ed9f292` |
 
 ---
 
@@ -651,6 +738,22 @@ repointed record gets the message the Japanese game gives it; skipping all v0.4.
 fixes rebuilds v0.4.0 byte for byte. A Dragon Quest II game saved on v0.4.0 continues on
 v0.4.1 with the same names and data, and so does a Dragon Quest I save.
 
+For v0.4.2, I first compared the code behind the reported freeze: the part that stops the
+game is byte for byte the same in the Japanese game, RPGOne v2.0 and every version of this
+patch. Then all six farewells were run in Mesen 2 in both flavors, with and without
+recording, with the hero named "mmmmmmmm": the new row fits, the game stops at the same
+moment as before, ignores the controller, and starts again after a reset. Both answers to
+the restored warning and to the two corrected questions were run on the Japanese ROM,
+v0.4.1 and v0.4.2, and now lead to the same places as in the Japanese game. A recorded
+journey comes back after a reset, and stopping without recording leaves the battery memory
+unchanged, to the byte. For the erase question I used a battery file with two different
+journeys: Yes writes over the chosen scroll and leaves the other one alone, and No changes
+nothing. The new row is stored in bytes that the Chance fix had freed, so I also ran every
+outcome of Chance in a battle again, and none of them reads those bytes. The earlier Mesen
+tests and the search for lines that run past the window were repeated for v0.4.2.
+`tools/check_fixes.py` now runs 624 checks, and skipping all v0.4.2 fixes rebuilds v0.4.1
+byte for byte. I have not tested on a real console or on a Wii.
+
 ---
 
 ## Rebuilding
@@ -667,7 +770,9 @@ BPS files, checks the CRC32 at every stage, applies each fix only after confirmi
 bytes it replaces, and writes the patches. Every fix has an id, so `--only` and `--skip`
 build a chosen set of fixes. Dependencies between fixes are enforced: a fix that needs
 another one, or does not find the bytes it expects, stops the build with an error
-instead of writing a patch for an unsupported combination. `tools/check_fixes.py` and
+instead of writing a patch for an unsupported combination. For example, "You may now turn
+off the power." is stored in bytes that the Chance fix frees, so `--skip chance` also
+needs `--skip quit_power_off_line`, and the error says so. `tools/check_fixes.py` and
 `tools/check_patches.py` take the same inputs and run the checks described above.
 `tools/chunkscan.py` is the 256-byte scanner and `tools/txt.py` decodes the script.
 

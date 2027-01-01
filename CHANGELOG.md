@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.4.2 (2027-01-01)
+
+Details are in the README under "Changed in v0.4.2". Both flavors.
+
+- Original behavior, not changed: after the farewell the screen goes dark and the game
+  waits for a reset or for the power to be turned off. This was reported as a freeze; it
+  is how the Japanese game ends a session. The README now explains it.
+- Translation restored, Dragon Quest I: if you stop without recording, the King warns you
+  as in the Japanese game: "Your journey resumes where you last recorded it. Is that all
+  right?" Yes stops, No goes to the list of scrolls. RPGOne had a second offer to record
+  there, with the answers the other way around.
+- Script corrected, Dragon Quest II: answering No to the King's "Is it okay to erase
+  scroll <name>?" or to his "...you will return to your journey where you last recorded it,
+  Okay?" goes to the list of scrolls, as in the Japanese game, instead of to "So you don't
+  want to record it..."
+- Quality of life, not a translation: "You may now turn off the power." as the last row of
+  the farewell, at the six places in both games where the game stops. Neither the
+  Japanese game nor RPGOne has this line. It can be left out when rebuilding
+  (`--skip quit_power_off_line`).
+
 ## v0.4.1 (2026-12-11)
 
 Details are in the README under "Fixed in v0.4.1". Everything below was already in

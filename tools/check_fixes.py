@@ -1,4 +1,4 @@
-"""Static regression checks for the fixes in tools/build.py (v0.4.1, v0.4, v0.3 and the v0.2 baseline).
+"""Static regression checks for the fixes in tools/build.py (v0.4.2, v0.4.1, v0.4, v0.3 and the v0.2 baseline).
 
 Needs the same inputs as build.py (original JP ROM, RPGOne v2.0 IPS, mziab BPS) and nothing else:
 no emulator. Exit code 1 on any failure.
@@ -359,7 +359,11 @@ def literal_escapes(d):
 NOT_POINTERS = {0x15CCAA: 'JP kana text "13 9B 14" after an F0 in bank $2B ($2B:CCAA)',
                 # $2B:AD44-$AD69 is JP's own yes/no script left in place (bytes = JP in v0.2, DQ and DW), reached only
                 # by its own D8 03 at $AD64; its target $AA99 is a JP message address, not the English coffin text
-                0x15AD47: 'JP leftover D8 0D at $2B:AD44 (identical to JP, self-referenced only)'}
+                0x15AD47: 'JP leftover D8 0D at $2B:AD44 (identical to JP, self-referenced only)',
+                0x00DFEA: 'JP leftover F5 8F (a name code) at $01:DFEA after "D8 03 01 EA DF FF"; the EA is an address byte',
+                0x18B247: 'DQ title tile map at $31:B247 (tile numbers 018F 0190 0191)',
+                0x188E47: 'DW title tile map at $31:8E47 (tile numbers 018F 0190 0191)',
+                0x0485A3: 'window record at $09:85A3 (the bytes straddle two of its 16-bit fields, 1500 0190)'}
 EXCLUDED = []
 
 
@@ -1364,6 +1368,212 @@ def check_v041_records(jp, rom, fl):
            'dq: DQ1 "...the Fairy Flute from my son." F0, then "*: Have you obtained the flute?" without F8 BD (stub $32:FD40)')
 
 
+# ----------------------------------------------------------------- v0.4.2
+V041_CRC = {'dq': 0x444CF24E, 'dw': 0xF2E41629}      # the v0.4.1 release
+
+
+def v042_sites(fl):
+    """{fix id: [(bank, first, last)]}: every byte a v0.4.2 fix may change."""
+    k = build.KING_RECORD[fl]
+    dq1 = build.POWER_DQ1[fl]
+    return {'dq1_unsaved_warning': [(0x01, k['warn'], k['warn'] + 79)],
+            'dq2_king_unsaved_no': [(0x14, 0x892B, 0x892C)],
+            'dq2_king_erase_no': [(0x14, 0x87B8, 0x87B9)],
+            'quit_power_off_line': [(0x01, build.POWER_AT, build.POWER_END), (0x01, dq1, dq1 + 81)]
+            + [(b, a, a + 12) for b, a in build.POWER_DQ2[fl].values()]}
+
+
+def check_v042_footprint(jp, v02, v041, v042, fl):
+    diff = {i for i in range(len(v041)) if v041[i] != v042[i]}
+    union, seen = set(), 0
+    for fid, spans in v042_sites(fl).items():
+        solo = apply(v041, fl, {fid})
+        d = {i for i in range(len(v041)) if v041[i] != solo[i]}
+        allowed = {i for b, lo, hi in spans for i in range(off(b, lo), off(b, hi) + 1)}
+        ok(d and d <= allowed, '%s: %s changes %d bytes, all at its own sites' % (fl, fid, len(d)))
+        union |= d
+        seen += len(d)
+    ok(union == diff and seen == len(diff), '%s: the %d changed bytes are exactly the v0.4.2 fixes, none written twice'
+       % (fl, len(diff)))
+    # nothing may jump into the bytes the power-off line replaces: the old quit codes, and the string's home as it was
+    # before chance emptied it (v0.2; from its first byte, $01:8FD5)
+    found = []
+    for b, lo, hi in v042_sites(fl)['quit_power_off_line']:
+        home = lo == build.POWER_AT
+        start = 0x8FD5 if home else lo
+        found += refs_into(v02 if home else v041, b, start + 1, hi, (off(b, start), off(b, hi)), jp)
+    ok(not found, '%s: nothing points into the bytes quit_power_off_line replaces%s' % (fl, '' if not found else ': '
+       + ' '.join('%s %02X:%04X->%04X' % (k, i // 0x8000, i % 0x8000 + 0x8000, t) for k, i, t in found)))
+
+
+def check_chance_goto(jp, rom, fl):
+    """The shared string lives between Chance's scripts. Its goto is intact, no outcome reads a byte of the 76 the string
+    may use (the scripts are followed again with those bytes overwritten by something else), and no other jump of
+    the scripts around it lands there."""
+    lo, hi = off(0x01, build.POWER_AT), off(0x01, build.POWER_END)
+    xj, xe = chance_exits(fl)
+    spans = [(0x8F02, 0x91C0), (build.CH_FREE, build.CH_FREE + 0x68), (build.CH_FREE + 0x70, build.CH_FREE + 0x78)]
+    a = 0xA2B8 if fl == 'dq' else 0xA2BA
+    tail, after = (0x9DCA, 0x9EB7) if fl == 'dq' else (0x9DCC, 0x9EB9)
+    cs = [(a, a + 0x85), (build.CH_FREE + 0x69, build.CH_FREE + 0x6F)]
+    def trees(d):
+        return walk(d, 0x01, 0x8F02, spans, xe), walk(d, 0x01, a, cs, {tail: 'tail', after: 'after defeat'})
+    want, same = trees(rom), []
+    for fill in (0x00, 0x33, 0xD8, 0xFF):
+        d = bytearray(rom)
+        d[lo:hi + 1] = bytes([fill]) * (hi + 1 - lo)
+        same.append(trees(d) == want)
+    ok(all(same), '%s: all eight Chance outcomes and the confused attack read none of $01:%04X-$%04X (same scripts with '
+       'those bytes replaced by 00, 33, D8 or FF)' % (fl, build.POWER_AT, build.POWER_END))
+    o = off(0x01, 0x8FD5)
+    ok(bytes(rom[o:o + 3]) == b'\xfc' + build.CH_FREE.to_bytes(2, 'little') and rom[off(0x01, build.POWER_END) + 1] == 0xD8,
+       '%s: Chance, roll 4: the goto at $01:8FD5 -> $%04X and the code after the freed bytes ($9024) are intact'
+       % (fl, build.CH_FREE))
+
+
+# save dialogues, JP and English: (bank, entry, last byte) from "shall I record?" to the quit codes
+RECORD = {'DQ1 King': ((0x01, 0x8801, 0x89CE), {'dq': (0x01, 0xB8A8, 0xBB87), 'dw': (0x01, 0xB8B8, 0xBB98)}),
+          'DQ2 King': ((0x14, 0x847B, 0x861E), {'dq': (0x14, 0x86DB, 0x8979), 'dw': (0x14, 0x86DB, 0x8979)}),
+          'priests': ((0x14, 0xA9D3, 0xAB55), {'dq': (0x14, 0xC6AA, 0xC90C), 'dw': (0x14, 0xC6D6, 0xC938)}),
+          'priests_3': ((0x14, 0xC40D, 0xC562), {'dq': (0x34, 0x863B, 0x884B), 'dw': (0x34, 0x864B, 0x8854)}),
+          'orb': ((0x2B, 0x9D5A, 0x9F06), {'dq': (0x2B, 0xA030, 0xA282), 'dw': (0x2B, 0xA039, 0xA28E)})}
+
+
+def asks(d, bank, lo, hi):
+    """Every question in a save dialogue and what each answer leads to, as positions instead of addresses: a list of
+    (command, [the number of the question, save or ending its target reaches first])."""
+    marks, a = [], lo
+    while a <= hi:
+        o = off(bank, a)
+        x = d[o]
+        n = 3 + 2 * d[o + 2] if x == 0xD8 else LEN.get(x, 1)
+        if x == 0xEB:
+            n = 4
+        if x == 0xD8 and d[o + 1] in (0x02, 0x0D, 0x04, 0x10):
+            marks.append((a, d[o + 1], [w16(d, o + 3 + 2 * i) for i in range(d[o + 2])]))
+        elif x == 0xF1 and w16(d, o + 1) == build.POWER_AT:        # the shared row ends in D8 10
+            marks.append((a, 0x10, []))
+        elif x in (0xFB, 0xEF, 0xEE):
+            marks.append((a, x, [w16(d, o + 3)] if x == 0xFB else []))
+        a += n
+    def num(t):
+        return next((i for i, (m, _, _) in enumerate(marks) if m >= t), None) if lo <= t <= hi else 'out'
+    return [(c, [num(t) for t in ts]) for _, c, ts in marks]
+
+
+def check_unsaved(jp, rom, fl):
+    """Quitting without having recorded: the warning, and where Yes and No lead, as JP."""
+    k = build.KING_RECORD[fl]
+    (jb, jl, jh), en = RECORD['DQ1 King']
+    jo = off(0x01, 0x895E)
+    ok(bytes(jp[jo:jo + 7]) == bytes.fromhex('d80d0266893088'), '%s: JP DQ1 King warning: Yes $8966 (farewell), No $8830 '
+       '(scroll list)' % fl)
+    want = build.ltext('{fd}King:{8b}Your journey resumes/ where you last recorded it./ Is that all right?/')
+    at = k['warn'] - 7
+    got = bytes(rom[off(1, at):off(1, at) + len(want)])
+    ask = bytes(rom[off(1, at) + len(want):off(1, at) + len(want) + 8])
+    ok(got == want and ask == bytes.fromhex('d80d02') + k['farewell'].to_bytes(2, 'little') + k['list'].to_bytes(2, 'little')
+       + b'\xff', '%s: DQ1 King $01:%04X "Your journey resumes where you last recorded it. Is that all right?": '
+       'Yes $%04X (farewell), No $%04X (scroll list)' % (fl, at, k['farewell'], k['list']))
+    wid = rows(rom, 1, k['warn'], len(want) - 7)
+    ok(max(wid) <= 209 and len(wid) <= 4, '%s: the warning fits: %d rows, widest %d px' % (fl, len(wid) - 1, max(wid)))
+    for name, ((jb, jl, jh), en) in RECORD.items():
+        b, lo, hi = en[fl]
+        j, e = asks(jp, jb, jl, jh), asks(rom, b, lo, hi)
+        ok(j == e and len(j) >= 8, '%s: %s save dialogue: every question and answer leads where JP\'s does (%d points)%s'
+           % (fl, name, len(j), '' if j == e else ' JP %r English %r' % (j, e)))
+    jo, eo = off(0x14, 0x85D8), off(0x14, 0x8926)
+    ok(bytes(jp[jo:jo + 7]) == bytes.fromhex('d80d02e085aa84') and bytes(rom[eo:eo + 7]) == bytes.fromhex('d80d022e893587')
+       and bytes(jp[off(0x14, 0x84AA):off(0x14, 0x84AA) + 2]) == bytes.fromhex('fdd0')
+       and bytes(rom[off(0x14, 0x8735):off(0x14, 0x8735) + 32]) == build.ltext('{fd}King:{8b}Well then, which scroll w'),
+       '%s: DQ2 King "...Okay?": Yes $892E (farewell), No $8735 (scroll list), as JP $85E0 / $84AA' % fl)
+    jo, eo = off(0x14, 0x8511), off(0x14, 0x87B3)
+    ok(bytes(jp[jo:jo + 7]) == bytes.fromhex('d80d021985aa84') and bytes(rom[eo:eo + 7]) == bytes.fromhex('d80d02bb873587')
+       and bytes(jp[off(0x14, 0x8519):off(0x14, 0x8519) + 6]) == bytes(rom[off(0x14, 0x87BB):off(0x14, 0x87BB) + 6])
+       == bytes.fromhex('d80400ee0700'), '%s: DQ2 King "Is it okay to erase scroll <name>?": Yes $87BB (record, the same '
+       'command and flag as JP $8519), No $8735 (scroll list, JP $84AA)' % fl)
+
+
+def farewell(rom, bank, at):
+    """The quit text from bank:at to the command that stops the game (D8 10), F1 calls and FC followed: (windows as
+    lists of row widths, the commands met, expanded length in bytes with 8-letter names, the last row's glyph bytes)."""
+    fw = rom[off(0x30, 0x8100):off(0x30, 0x8100) + 256]
+    wins, rws, x, cont, cmds, n, last, stack = [], [], 0, False, [], 0, bytearray(), []
+    for _ in range(600):
+        o = off(bank, at)
+        c = rom[o]
+        if c == 0xFF:
+            if not stack:
+                return wins + [rws + [x]], cmds + ['FF'], n, bytes(last)
+            bank, at = stack.pop(); continue
+        if c == 0xFC:
+            at = w16(rom, o + 1); continue
+        if c == 0xF1 and w16(rom, o + 1) >= 0x8000:
+            stack.append((bank, at + 3)); bank, at = 0x01, w16(rom, o + 1); continue
+        if c in (0xF4, 0xF5, 0xF1):
+            x += NAMEW; n += 8; at += {0xF4: 1, 0xF5: 2, 0xF1: 3}[c]; continue
+        if c == 0xD8:
+            ln = 3 + 2 * rom[o + 2]
+            cmds.append('%02X' % rom[o + 1]); n += ln; at += ln
+            if rom[o + 1] == 0x10:
+                return wins + [rws + [x + (4 if cont else 0)]], cmds, n, bytes(last)
+            continue
+        if c == 0xE1:
+            cmds.append(bytes(rom[o:o + 4]).hex()); at += 4; continue
+        if c == 0xFE:
+            rws.append(x + (4 if cont else 0)); x, cont, last = 0, True, bytearray()
+        elif c == 0xF0:
+            wins.append(rws + [x + (4 if cont else 0)]); rws, x, cont, last = [], 0, False, bytearray()
+        elif c < 0xD8:
+            x += fw[c]; last.append(c)
+        n += 1; at += LEN.get(c, 1)
+    raise AssertionError('no end')
+
+
+def check_power_line(jp, rom, fl):
+    line = build.ltext(build.POWER_LINE)
+    start = {'dq': (0x8355, 0x8933, 0xC8CE, 0x87FC, 0xA239), 'dw': (0x8361, 0x8933, 0xC8FA, 0x880C, 0xA248)}[fl]
+    sites = {'DQ1 King': (0x01, build.KING_RECORD[fl]['farewell'])}
+    sites.update((name, (bank, a)) for (name, (bank, _)), a in zip(build.POWER_DQ2[fl].items(), start))
+    for name, (bank, a) in sites.items():
+        wins, cmds, n, last = farewell(rom, bank, a)
+        ok(last == line and cmds == ['e1b01015', '49', '4E', '10'] and len(wins[-1]) <= 4 and rom[off(bank, a)] == 0xFD
+           and max(w for win in wins for w in win) <= 209 and n <= 255,
+           '%s: %s ($%02X:%04X): last row "%s", then the original quit codes; rows %s px, %d bytes expanded'
+           % (fl, name, bank, a, build.POWER_LINE, ' '.join(str(w) for w in wins[-1]), n))
+    spots = [off(1, build.POWER_DQ1[fl]) + 71 - 4] + [off(b, a) for b, a in build.POWER_DQ2[fl].values()]
+    call = b'\xf1' + build.POWER_AT.to_bytes(2, 'little') + b'\xff'
+    ok(all(bytes(rom[i:i + 4]) == call for i in spots) and bytes(rom).count(call) == 6,
+       '%s: exactly these six endings call the shared string at $01:%04X' % (fl, build.POWER_AT))
+    t = build.POWER_AT + len(line) + 1 + len(build.QUIT_TAIL)
+    ok(rom[off(1, t)] == 0xFF and t <= build.POWER_END and all(b == 0xFF for b in rom[off(1, t):off(1, build.POWER_END) + 1]),
+       '%s: the shared string ends at $%04X, inside the %d bytes chance frees ($%04X-$%04X)'
+       % (fl, t, build.POWER_END - build.POWER_AT + 1, build.POWER_AT, build.POWER_END))
+
+
+def check_needs(base, fl):
+    """Every dependency in build.NEEDS is refused with a message when the fix it needs is missing."""
+    allids = {fid for fid, _ in build.FIXES}
+    for fid, need in build.NEEDS.items():
+        try:
+            build.check_needs(allids - {need})
+            msg = ''
+        except SystemExit as e:
+            msg = str(e)
+        ok(fid in msg and need in msg, '%s: building without %s is refused: "%s"' % (fl, need, msg))
+    build.check_needs(allids)
+    build.check_needs(allids - {'chance', 'quit_power_off_line'})
+    try:                                                   # the fix itself refuses too, and writes nothing
+        rom = bytearray(apply(base, fl, allids - {'chance', 'quit_power_off_line'}))
+        before = bytes(rom)
+        build.fix_quit_power_off_line(rom, fl)
+        msg = ''
+    except SystemExit as e:
+        msg = str(e)
+    ok('needs chance' in msg and bytes(rom) == before, '%s: quit_power_off_line on a ROM without chance stops before '
+       'writing: "%s"' % (fl, msg))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--jp', default=build.JP)
@@ -1371,9 +1581,10 @@ def main():
     ap.add_argument('--mziab', default=os.path.join(build.ROOT, 'work', 'dq12fix_%s.bps'))
     a = ap.parse_args()
     jp = build.load_jp(a.jp)
-    allids = {fid for fid, _ in build.FIXES}
+    every = {fid for fid, _ in build.FIXES}
+    allids = every - set(build.V042)
     v02ids = allids - set(build.V03) - set(build.V04) - set(build.V041)
-    roms, v04s, v041s = {}, {}, {}
+    roms, v04s, v041s, v042s = {}, {}, {}, {}
     for fl in ('dq', 'dw'):
         print('== %s' % fl)
         base = build.third_party_base(jp, fl, a.rpgone % fl.upper(), a.mziab % fl)
@@ -1386,6 +1597,9 @@ def main():
         ok(zlib.crc32(v04s[fl][1]) == V04_CRC[fl],
            '%s: v0.4.1 fixes skipped -> v0.4.0 (CRC32 %08X)' % (fl, zlib.crc32(v04s[fl][1])))
         v041s[fl] = apply(base, fl, allids)
+        ok(zlib.crc32(v041s[fl]) == V041_CRC[fl],
+           '%s: v0.4.2 fixes skipped -> v0.4.1 (CRC32 %08X)' % (fl, zlib.crc32(v041s[fl])))
+        v042s[fl] = apply(base, fl, every)
         roms[fl] = (base, v02, v03)
         check_footprint(v02, v03, base, fl)
         check_orb(jp, v03, fl)
@@ -1435,6 +1649,25 @@ def main():
         check_old_man(jp, v041s[fl], fl)
         check_line_fit(jp, v041s[fl], fl)
         check_v041_records(jp, v041s[fl], fl)
+    for fl in ('dq', 'dw'):
+        print('== %s v0.4.2 (build CRC32 %08X)' % (fl, zlib.crc32(v042s[fl])))
+        check_v042_footprint(jp, roms[fl][1], v041s[fl], v042s[fl], fl)
+        check_unsaved(jp, v042s[fl], fl)
+        check_power_line(jp, v042s[fl], fl)
+        check_chance_goto(jp, v042s[fl], fl)
+        check_chance(jp, v042s[fl], fl)                # the string sits between Chance's scripts: check them again
+        check_confused_attack(jp, v042s[fl], fl)
+        check_needs(roms[fl][0], fl)
+    print('== the v0.4.2 checks on v0.4.1 (expected to fail)')
+    for fl in ('dq', 'dw'):
+        n0 = len(fails)
+        check_unsaved(jp, v041s[fl], fl)
+        check_power_line(jp, v041s[fl], fl)
+        print('   %s v0.4.1: %d check(s) fail, as expected' % (fl, len(fails) - n0))
+        if len(fails) - n0 < 10:
+            ok(False, '%s: v0.4.2 negative control on v0.4.1 failed too few checks' % fl)
+        else:
+            del fails[n0:]
     print('== the v0.4.1 checks on v0.4.0 (expected to fail)')
     for fl in ('dq', 'dw'):
         n0 = len(fails)

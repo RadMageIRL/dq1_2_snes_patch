@@ -1978,6 +1978,90 @@ def fix_dq_stone_tablet(rom, fl):
         move_item_name(rom, 0x19, 'Lithograph', 'Stone Tablet', 0xFFD0, {3, 4}, 'dq_stone_tablet')
 
 
+# ---------------------------------------------------------------- v0.4.2
+QUIT_TAIL = bytes.fromhex('e1b01015' 'd84900' 'd84e00' 'd81000')   # quit: song $15, fade out, then wait for reset
+KING_RECORD = {'dq': {'warn': 0xBA99, 'list': 0xB901, 'farewell': 0xBAE9},
+               'dw': {'warn': 0xBAAA, 'list': 0xB912, 'farewell': 0xBAFA}}
+
+
+def fix_dq1_unsaved_warning(rom, fl):
+    """Translation restored. DQ1 King, quitting without having recorded (JP $01:8928): "then the record of your
+    journey goes back to where it was last written down. Is that all right?", Yes = farewell, No = the scroll list
+    (D8 0D 02 $8966 $8830). RPGOne has a second offer to record there ("Would you like to record the events of your
+    journey before returning?") with the two answers swapped to match, so the warning is lost. In place, two bytes
+    shorter; "journey" and "where you last recorded it" are RPGOne's words for the same JP line in DQ2 ($14:88D2)."""
+    k = KING_RECORD[fl]
+    old = ltext('Would you like to/ record the events of your/ journey before returning?')
+    new = ltext('Your journey resumes/ where you last recorded it./ Is that all right?')
+    pad = b'\xff' * (len(old) - len(new))               # after the block's own FF; the farewell starts where it did
+    lst, bye = k['list'].to_bytes(2, 'little'), k['farewell'].to_bytes(2, 'little')
+    ask = bytes.fromhex('fed80d02')
+    put(rom, 0x01, k['warn'], old + ask + lst + bye + b'\xff', new + ask + bye + lst + b'\xff' + pad, 'dq1_unsaved_warning')
+
+
+def fix_dq2_king_unsaved_no(rom, fl):
+    # Script correction. DQ2 King, "If you do that, you will return to your journey where you last recorded it,
+    # Okay?" ($14:8926, both flavors). No went back to "So you don't want to record it" ($87EF), the same questions
+    # again; JP ($14:85D8, D8 0D 02 $85E0 $84AA) goes to the scroll list, English $8735, as RPGOne's own copies of
+    # this dialogue do for the priests and the Orb. Yes (the farewell) is unchanged.
+    put(rom, 0x14, 0x8735, 'fd1a', 'fd1a', 'dq2_king_unsaved_no: scroll list')
+    put(rom, 0x14, 0x8926, 'd80d022e89ef87ff', 'd80d022e893587ff', 'dq2_king_unsaved_no')
+
+
+def fix_dq2_king_erase_no(rom, fl):
+    # Script correction, the same slip one question earlier. DQ2 King, "Is it okay to erase scroll <name>?"
+    # ($14:87B3, both flavors; asked when the chosen scroll holds another journey). No went to "So you don't want to
+    # record it" ($87EF); JP ($14:8511, D8 0D 02 $8519 $84AA) goes back to the scroll list, English $8735, as RPGOne's
+    # DQ1 King, priests and Orb do. Yes (record over it) is unchanged.
+    put(rom, 0x14, 0x8735, 'fd1a', 'fd1a', 'dq2_king_erase_no: scroll list')
+    put(rom, 0x14, 0x87B3, 'd80d02bb87ef87ff', 'd80d02bb873587ff', 'dq2_king_erase_no')
+
+
+# Quality of life, not a translation: the JP game never says that the player may switch off. One shared string in
+# the bytes fix_chance frees after its goto at $01:8FD5 (FC $FF40; $8FD7 is that goto's operand), so this needs chance.
+POWER_LINE = 'You may now turn off the power.'
+POWER_AT, POWER_END = 0x8FD8, 0x9023
+POWER_DQ1 = {'dq': 0xBB36, 'dw': 0xBB47}              # King, last window, after "King:" {8B}
+POWER_DQ2 = {                                          # the quit codes after each farewell (JP $14:8615 etc.)
+    'dq': {'king_father': (0x14, 0x8398), 'king': (0x14, 0x896C), 'priests': (0x14, 0xC8FF),
+           'priests_3': (0x34, 0x883E), 'orb': (0x2B, 0xA275)},
+    'dw': {'king_father': (0x14, 0x83A4), 'king': (0x14, 0x896C), 'priests': (0x14, 0xC92B),
+           'priests_3': (0x34, 0x8847), 'orb': (0x2B, 0xA282)},
+}
+
+
+def fix_quit_power_off_line(rom, fl):
+    """A last row, "You may now turn off the power.", under the farewell at all six places where the game stops for
+    good (DQ1 King; DQ2 King as the hero's father and otherwise, two sets of priests, the Descendant's Orb). The
+    quit codes themselves are the original ones, moved into the shared string, so the game still fades and waits for
+    a reset as before. DQ1's four rows were full: same words, breaks moved to make room."""
+    o = off(0x01, POWER_AT)
+    if bytes(rom[o - 3:o]) != b'\xfc' + CH_FREE.to_bytes(2, 'little') or \
+            any(b != 0xFF for b in rom[o:off(0x01, POWER_END) + 1]):
+        raise SystemExit('quit_power_off_line needs chance: its string goes into the bytes that fix frees '
+                         '($01:%04X-$%04X)' % (POWER_AT, POWER_END))
+    text = ltext(POWER_LINE) + b'\xdd' + QUIT_TAIL + b'\xff'
+    assert POWER_AT + len(text) - 1 <= POWER_END
+    put(rom, 0x01, POWER_AT, b'\xff' * len(text), text, 'quit_power_off_line: shared string')
+    call = b'\xf1' + POWER_AT.to_bytes(2, 'little') + b'\xff'
+    old = ltext('Even soldiers must/ get their rest./ I shall await your/ return, @!') + b'\xdd' + QUIT_TAIL + b'\xff'
+    new = ltext('Even soldiers must get/ their rest. I shall await/ your return, @!/') + call
+    put(rom, 0x01, POWER_DQ1[fl], old, new + b'\xff' * (len(old) - len(new)), 'quit_power_off_line: DQ1 King')
+    for site, (bank, at) in POWER_DQ2[fl].items():
+        put(rom, bank, at - 1, b'\xfe' + QUIT_TAIL, b'\xfe' + call + b'\xff' * (len(QUIT_TAIL) - len(call)),
+            'quit_power_off_line: ' + site)
+
+
+# A fix that uses what another one leaves behind. Checked before building, so --skip and --only say so up front.
+NEEDS = {'chance': 'names', 'companion_names_radmage': 'companion_names', 'quit_power_off_line': 'chance'}
+
+
+def check_needs(ids):
+    for fid, need in NEEDS.items():
+        if fid in ids and need not in ids:
+            raise SystemExit('%s needs %s: skip both or build both' % (fid, need))
+
+
 FIXES = [('title_idle', fix_title_idle), ('names', fix_names), ('leaf', fix_leaf),
          ('dragonlord', fix_dragonlord), ('dq1_level30_save', fix_dq1_level30_save),
          ('dq1_princess_love', fix_dq1_princess_love), ('dq1_king_victory', fix_dq1_king_victory),
@@ -2035,6 +2119,11 @@ FIXES += [(fid, line_fit(fid)) for fid in dict.fromkeys(f for f, *_ in LINE_FIT)
 V041 = ['dq1_king_load_exp', 'dq1_king_encouragement', 'staff_of_rain_intro', 'kol_hey_you_comma',
         'inn_short_of_gold_row', 'dq2_reply_rows', 'dq2_twin_map_text', 'dq2_illusion_throne_room',
         'dq2_leftwyne_man', 'dw_golden_key_check', 'dq1_flute_indent', 'dq2_illusion_castle_grounds'] + list(dict.fromkeys(f for f, *_ in LINE_FIT))
+
+# v0.4.2
+FIXES += [('dq1_unsaved_warning', fix_dq1_unsaved_warning), ('dq2_king_unsaved_no', fix_dq2_king_unsaved_no),
+          ('dq2_king_erase_no', fix_dq2_king_erase_no), ('quit_power_off_line', fix_quit_power_off_line)]
+V042 = ['dq1_unsaved_warning', 'dq2_king_unsaved_no', 'dq2_king_erase_no', 'quit_power_off_line']
 
 
 def bps_create(src, dst):
@@ -2117,6 +2206,7 @@ def main():
     a = ap.parse_args()
     only = set(filter(None, a.only.split(',')))
     skip = set(filter(None, a.skip.split(',')))
+    check_needs({fid for fid, _ in FIXES if (not only or fid in only) and fid not in skip})
     jp = load_jp(a.jp)
     report = []
     for fl in a.flavors.split(','):
